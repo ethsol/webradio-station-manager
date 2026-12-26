@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"fusionbeat-web-manager/internal/api"
+	"fusionbeat-web-manager/internal/logo"
+	"fusionbeat-web-manager/internal/meta"
 	"fusionbeat-web-manager/internal/radio"
 	"fusionbeat-web-manager/web"
 )
@@ -50,12 +53,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	myOnlineRadioClient := meta.NewMyOnlineRadioClient(meta.DefaultConfig())
+
+	logoManager := logo.NewManager(mockClient, logo.Config{
+		MyOnlineRadio:  myOnlineRadioClient,
+		ImageSearchURL: logo.DefaultImageSearchURL,
+		OptionsPath:    filepath.Join(filepath.Dir(mockDir), "logo-options.json"),
+	})
+
 	handler, err := api.NewServer(api.Config{
-		Radio:     mockClient,
-		StaticFS:  staticFS,
-		Version:   version,
-		Logger:    logger,
-		StartedAt: time.Now().UTC(),
+		Radio:         mockClient,
+		Logo:          logoManager,
+		MyOnlineRadio: myOnlineRadioClient,
+		StaticFS:      staticFS,
+		Version:       version,
+		Logger:        logger,
+		StartedAt:     time.Now().UTC(),
 	})
 	if err != nil {
 		logger.Error("failed to initialize api server", "error", err)

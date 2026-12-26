@@ -1,5 +1,11 @@
 import type {
   HealthResponse,
+  LogoCandidate,
+  LogoJobSnapshot,
+  LogoMapResponse,
+  LogoOptions,
+  LogoOptionsResponse,
+  LogoUploadResult,
   MergeResponse,
   MergeStrategy,
   MetaJobSnapshot,
@@ -9,6 +15,7 @@ import type {
   RadioBrowserSearchParams,
   RadioBrowserSearchResult,
   RadioStatus,
+  StartLogoJobRequest,
   StartMetaJobRequest,
   Station,
   StationsResponse,
@@ -173,4 +180,178 @@ export function fetchMyOnlineRadioCountries(): Promise<{ countries: MyOnlineRadi
   return fetchJson<{ countries: MyOnlineRadioCountry[] }>(
     '/api/search/myonlineradio/countries'
   );
+}
+
+// --- Logo API ---
+
+export function logoFileUrl(filename: string, revision = 0): string {
+  const base = `/api/radio/logos/${encodeURIComponent(filename)}`;
+  return revision > 0 ? `${base}?v=${revision}` : base;
+}
+
+export function fetchLogoOptions(): Promise<LogoOptionsResponse> {
+  return fetchJson<LogoOptionsResponse>('/api/logos/options');
+}
+
+export function saveLogoOptions(options: LogoOptions): Promise<LogoOptionsResponse> {
+  return fetchJson<LogoOptionsResponse>('/api/logos/options', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+}
+
+export function fetchLogoMap(): Promise<LogoMapResponse> {
+  return fetchJson<LogoMapResponse>('/api/logos/map');
+}
+
+export function fetchLogoCandidates(
+  name: string,
+  url: string,
+  metaSource?: string
+): Promise<{ candidates: LogoCandidate[]; count: number }> {
+  const payload: { name: string; url: string; metaSource?: string } = { name, url };
+  if (metaSource?.trim()) {
+    payload.metaSource = metaSource.trim();
+  }
+  return fetchJson<{ candidates: LogoCandidate[]; count: number }>('/api/logos/candidates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function prepareLogoFileForUpload(file: File): Promise<File> {
+  const isWebP =
+    file.type === 'image/webp' || file.name.toLowerCase().endsWith('.webp');
+  if (!isWebP) {
+    return file;
+  }
+  // Convert WebP to PNG in the browser so pure-stdlib Go backend can run full quantization pipeline.
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas nem elérhető a WebP átalakításhoz.');
+    ctx.drawImage(bitmap, 0, 0);
+    const pngBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('WebP → PNG konverzió sikertelen.'))),
+        'image/png'
+      );
+    });
+    const baseName = file.name.replace(/\.webp$/i, '') || 'logo';
+    return new File([pngBlob], `${baseName}.png`, { type: 'image/png' });
+  } finally {
+    bitmap.close();
+  }
+}
+
+export async function uploadStationLogo(
+  stationName: string,
+  file: File,
+  options?: LogoOptions
+): Promise<LogoUploadResult> {
+  const prepared = await prepareLogoFileForUpload(file);
+  const form = new FormData();
+  form.append('stationName', stationName);
+  form.append('file', prepared);
+  if (options) {
+    form.append('options', JSON.stringify(options));
+  }
+  return fetchJson<LogoUploadResult>('/api/logos/upload', {
+    method: 'POST',
+    body: form,
+  });
+}
+
+export function importStationLogoFromUrl(
+  stationName: string,
+  imageUrl: string,
+  options?: LogoOptions
+): Promise<LogoUploadResult> {
+  return fetchJson<LogoUploadResult>('/api/logos/from-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ stationName, imageUrl, options }),
+  });
+}
+
+export interface LogoPreviewResponse {
+  blob: Blob;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  colorMode: string;
+  paletteColors: number;
+  sourceFormat: string;
+  sourceSize: string;
+  adjusted: boolean;
+}
+
+export async function previewLogo(
+  file: File,
+  options: LogoOptions
+): Promise<LogoPreviewResponse> {
+  const prepared = await prepareLogoFileForUpload(file);
+  const form = new FormData();
+  form.append('file', prepared);
+  form.append('options', JSON.stringify(options));
+  const res = await fetch('/api/logos/preview', {
+    method: 'POST',
+    body: form,
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  const blob = await res.blob();
+  return {
+    blob,
+    width: Number(res.headers.get('X-Logo-Width') || options.size),
+    height: Number(res.headers.get('X-Logo-Height') || options.size),
+    sizeBytes: Number(res.headers.get('X-Logo-Size') || blob.size),
+    colorMode: res.headers.get('X-Logo-Color-Mode') || options.colorMode,
+    paletteColors: Number(res.headers.get('X-Logo-Palette-Colors') || 0),
+    sourceFormat: res.headers.get('X-Logo-Source-Format') || '',
+    sourceSize: res.headers.get('X-Logo-Source-Size') || '',
+    adjusted: res.headers.get('X-Logo-Adjusted') === '1',
+  };
+}
+
+export function deleteStationLogo(
+  stationName: string
+): Promise<{ stationName: string; removedFilename: string; deletedFile: boolean }> {
+  return fetchJson<{ stationName: string; removedFilename: string; deletedFile: boolean }>(
+    `/api/logos/station?name=${encodeURIComponent(stationName)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export function startLogoJob(req: StartLogoJobRequest): Promise<LogoJobSnapshot> {
+  return fetchJson<LogoJobSnapshot>('/api/logos/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+}
+
+export function fetchCurrentLogoJob(): Promise<{ job: LogoJobSnapshot | null }> {
+  return fetchJson<{ job: LogoJobSnapshot | null }>('/api/logos/jobs/current');
+}
+
+export function fetchLogoJob(id: string): Promise<LogoJobSnapshot> {
+  return fetchJson<LogoJobSnapshot>(`/api/logos/jobs/${encodeURIComponent(id)}`);
+}
+
+export function cancelLogoJob(id: string): Promise<LogoJobSnapshot> {
+  return fetchJson<LogoJobSnapshot>(`/api/logos/jobs/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+  });
+}
+
+export function logoJobEventsUrl(id: string): string {
+  return `/api/logos/jobs/${encodeURIComponent(id)}/events`;
 }

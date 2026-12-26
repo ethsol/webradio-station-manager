@@ -45,21 +45,25 @@ var myOnlineRadioDomains = map[string]string{
 }
 
 var (
-	morNumericIDRe = regexp.MustCompile(`^\d{1,9}$`)
-	morOpenTagRe   = regexp.MustCompile(`(?is)<(a|div|li|article|button|option|span|tr)\b([^>]*)>`)
-	morSelfCloseRe = regexp.MustCompile(`(?is)<(img|input|meta|source)\b([^>]*)/?>`)
-	morAttrIDRe    = regexp.MustCompile(`(?is)\b(?:data-rid|data-radio-id|data-radio|data-id)\s*=\s*["']?(\d{1,9})["']?(?:\s|/?>|$)`)
-	morAttrHrefRe  = regexp.MustCompile(`(?is)\bhref\s*=\s*["']([^"']+)["']`)
-	morAttrTitleRe = regexp.MustCompile(`(?is)\b(?:title|aria-label|data-name|data-title|alt)\s*=\s*["']([^"']+)["']`)
-	morAttrImgRe   = regexp.MustCompile(`(?is)\b(?:data-src|src)\s*=\s*["']([^"']+)["']`)
-	morStripTagsRe = regexp.MustCompile(`(?s)<[^>]+>`)
-	morScriptObjRe = regexp.MustCompile(`(?is)\{[^{}]{0,400}?"(?:rid|radio_id|id)"\s*:\s*"?(\d{1,9})"?[^{}]{0,400}?\}`)
-	morJSONNameRe  = regexp.MustCompile(`(?is)"(?:name|radio_name|radioName|title)"\s*:\s*"((?:\\.|[^"\\])*)"`)
-	morJSONSlugRe  = regexp.MustCompile(`(?is)"(?:slug|url|link)"\s*:\s*"((?:\\.|[^"\\])*)"`)
-	morJSONLogoRe  = regexp.MustCompile(`(?is)"(?:logo|img|image|icon)"\s*:\s*"((?:\\.|[^"\\])*)"`)
-	morPageIDRe    = regexp.MustCompile(`(?is)(?:\b(?:rid|radio_id|radioId)\s*[:=]\s*["']?(\d{1,9})["']?|data-(?:rid|radio-id|radio)\s*=\s*["']?(\d{1,9})["']?)`)
-	morHeadingRe   = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
-	morTitleTagRe  = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	morNumericIDRe   = regexp.MustCompile(`^\d{1,9}$`)
+	morOpenTagRe     = regexp.MustCompile(`(?is)<(a|div|li|article|button|option|span|tr)\b([^>]*)>`)
+	morSelfCloseRe   = regexp.MustCompile(`(?is)<(img|input|meta|source)\b([^>]*)/?>`)
+	morImgTagRe      = regexp.MustCompile(`(?is)<img\b([^>]*)>`)
+	morAttrPairRe    = regexp.MustCompile(`(?is)([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	morAttrIDRe      = regexp.MustCompile(`(?is)\b(data-rid|data-radio-id|data-radio|data-id)\s*=\s*["']?(\d{1,9})["']?(?:\s|/?>|$)`)
+	morAttrHrefRe    = regexp.MustCompile(`(?is)\bhref\s*=\s*["']([^"']+)["']`)
+	morAttrTitleRe   = regexp.MustCompile(`(?is)\b(?:title|aria-label|data-name|data-title|alt)\s*=\s*["']([^"']+)["']`)
+	morOnErrorSrcRe  = regexp.MustCompile(`(?is)\.src\s*=\s*["']([^"']+)["']`)
+	morStripTagsRe   = regexp.MustCompile(`(?s)<[^>]+>`)
+	morScriptObjRe   = regexp.MustCompile(`(?is)\{[^{}]{0,400}?"(?:rid|radio_id|id)"\s*:\s*"?(\d{1,9})"?[^{}]{0,400}?\}`)
+	morJSONNameRe    = regexp.MustCompile(`(?is)"(?:name|radio_name|radioName|title)"\s*:\s*"((?:\\.|[^"\\])*)"`)
+	morJSONSlugRe    = regexp.MustCompile(`(?is)"(?:slug|url|link)"\s*:\s*"((?:\\.|[^"\\])*)"`)
+	morJSONLogoRe    = regexp.MustCompile(`(?is)"(?:logo|img|image|icon)"\s*:\s*"((?:\\.|[^"\\])*)"`)
+	morPageIDRe      = regexp.MustCompile(`(?is)(?:\b(?:rid|radio_id|radioId)\s*[:=]\s*["']?(\d{1,9})["']?|data-(?:rid|radio-id|radio)\s*=\s*["']?(\d{1,9})["']?)`)
+	morHeadingRe     = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
+	morTitleTagRe    = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	morPlaceholderRe = regexp.MustCompile(`(?i)(?:^|[/_\-.])(?:1x1|0x0|spacer|blank|transparent|pixel|placeholder|dummy|empty|noimage|no-image|no_image|lazyload|lazy-load)(?:$|[/_\-.])`)
+	morTrackerHostRe = regexp.MustCompile(`(?i)(?:^|\.)(?:pixel\.barion\.com|google-analytics\.com|googletagmanager\.com|doubleclick\.net)$`)
 )
 
 // MyOnlineRadioCountry describes a supported country/domain option for the lookup UI.
@@ -185,6 +189,7 @@ func (c *MyOnlineRadioClient) Search(ctx context.Context, q MyOnlineRadioQuery) 
 	}
 
 	if len(candidates) == 0 {
+		searchLogosBySlug := make(map[string]string)
 		searchPaths := buildSearchPaths(country, baseURL, query)
 		for _, ep := range searchPaths {
 			body, contentType, err := c.fetchBody(ctx, ep, baseURL+"/", false)
@@ -197,8 +202,16 @@ func (c *MyOnlineRadioClient) Search(ctx context.Context, q MyOnlineRadioQuery) 
 				continue
 			}
 			gotOK = true
+			isDirectory := strings.HasSuffix(ep, "/") || strings.EqualFold(ep, baseURL)
+			if !isDirectory && !strings.Contains(strings.ToLower(contentType), "json") {
+				for slug, logo := range extractSearchResultLogos(string(body), baseURL) {
+					if searchLogosBySlug[slug] == "" || logoQualityRank(logo) > logoQualityRank(searchLogosBySlug[slug]) {
+						searchLogosBySlug[slug] = logo
+					}
+				}
+			}
 			parsed := ParseMyOnlineRadioContent(body, contentType, baseURL, country, firmwareCompat, "myonlineradio_search")
-			if strings.HasSuffix(ep, "/") || strings.EqualFold(ep, baseURL) {
+			if isDirectory {
 				for i := range parsed {
 					parsed[i].Source = "myonlineradio_directory"
 				}
@@ -206,6 +219,19 @@ func (c *MyOnlineRadioClient) Search(ctx context.Context, q MyOnlineRadioQuery) 
 			candidates = append(candidates, parsed...)
 			if len(filterAndRankMOR(candidates, query, limit)) > 0 {
 				break
+			}
+		}
+		if len(searchLogosBySlug) > 0 {
+			for i := range candidates {
+				slug := stationPageSlug(candidates[i].PageURL)
+				if slug == "" {
+					continue
+				}
+				if better, ok := searchLogosBySlug[slug]; ok && better != "" {
+					if candidates[i].LogoURL == "" || logoQualityRank(better) > logoQualityRank(candidates[i].LogoURL) {
+						candidates[i].LogoURL = better
+					}
+				}
 			}
 		}
 	}
@@ -481,6 +507,7 @@ func ParseMyOnlineRadioPage(
 		}
 	}
 	seen := map[string]bool{}
+	pageLogo := extractStationLogoURL(baseURL, raw)
 	var out []MyOnlineRadioStation
 	for _, m := range matches {
 		id := m[1]
@@ -497,6 +524,7 @@ func ParseMyOnlineRadioPage(
 			Country:            country,
 			Domain:             baseURL,
 			PageURL:            pageURL,
+			LogoURL:            pageLogo,
 			FirmwareCompatible: firmwareCompat,
 			Source:             "myonlineradio_page",
 		})
@@ -614,7 +642,7 @@ func decodeMORObject(
 		return MyOnlineRadioStation{}, false
 	}
 
-	logoURL := resolveAbsoluteURL(baseURL, firstNonEmpty(obj.Logo, obj.Img, obj.Image))
+	logoURL := sanitizeStationLogoURL(baseURL, firstNonEmpty(obj.Logo, obj.Img, obj.Image))
 	return MyOnlineRadioStation{
 		ID:                 id,
 		Name:               cleanWhitespace(name),
@@ -656,6 +684,8 @@ func parseMyOnlineRadioHTML(
 		}
 		if existing.LogoURL == "" && cand.LogoURL != "" {
 			existing.LogoURL = cand.LogoURL
+		} else if cand.LogoURL != "" && logoQualityRank(cand.LogoURL) > logoQualityRank(existing.LogoURL) {
+			existing.LogoURL = cand.LogoURL
 		}
 		if existing.CurrentTitle == "" && cand.CurrentTitle != "" {
 			existing.CurrentTitle = cand.CurrentTitle
@@ -673,8 +703,15 @@ func parseMyOnlineRadioHTML(
 		if idMatch == nil {
 			continue
 		}
-		id := idMatch[1]
+		idAttr := strings.ToLower(idMatch[1])
+		id := idMatch[2]
 		inner := extractBalancedInner(doc, loc[1], tagName)
+
+		// Skip MyOnlineRadio search archive/news rows (e.g. <div class="radio-result-row fullw" data-id="3">
+		// containing SoundCloud/YouTube iframes instead of radio stations).
+		if idAttr == "data-id" && isArchiveOrNewsRow(attrs, inner) {
+			continue
+		}
 
 		name := ""
 		if tm := morAttrTitleRe.FindStringSubmatch(attrs); tm != nil {
@@ -697,10 +734,7 @@ func parseMyOnlineRadioHTML(
 			pageURL = resolveAbsoluteURL(baseURL, html.UnescapeString(hm[1]))
 		}
 
-		logoURL := ""
-		if im := morAttrImgRe.FindStringSubmatch(inner); im != nil {
-			logoURL = resolveAbsoluteURL(baseURL, html.UnescapeString(im[1]))
-		}
+		logoURL := extractStationLogoURL(baseURL, inner)
 
 		if name == "" && pageURL != "" {
 			if u, err := url.Parse(pageURL); err == nil {
@@ -724,6 +758,7 @@ func parseMyOnlineRadioHTML(
 
 	// 2. Self-closing tags carrying data-rid (e.g. <img data-rid="198" alt="Petőfi Rádió" src="...">).
 	for _, m := range morSelfCloseRe.FindAllStringSubmatch(doc, -1) {
+		tagName := strings.ToLower(m[1])
 		attrs := m[2]
 		idMatch := morAttrIDRe.FindStringSubmatch(attrs)
 		if idMatch == nil {
@@ -734,14 +769,14 @@ func parseMyOnlineRadioHTML(
 			name = cleanWhitespace(html.UnescapeString(tm[1]))
 		}
 		logoURL := ""
-		if im := morAttrImgRe.FindStringSubmatch(attrs); im != nil {
-			logoURL = resolveAbsoluteURL(baseURL, html.UnescapeString(im[1]))
+		if tagName == "img" {
+			logoURL = extractImgTagLogoURL(baseURL, attrs)
 		}
 		if name == "" {
 			continue
 		}
 		upsert(MyOnlineRadioStation{
-			ID:                 idMatch[1],
+			ID:                 idMatch[2],
 			Name:               name,
 			Country:            country,
 			Domain:             baseURL,
@@ -771,7 +806,7 @@ func parseMyOnlineRadioHTML(
 		}
 		logoURL := ""
 		if lm := morJSONLogoRe.FindStringSubmatch(objStr); lm != nil {
-			logoURL = resolveAbsoluteURL(baseURL, unescapeJSONString(lm[1]))
+			logoURL = sanitizeStationLogoURL(baseURL, unescapeJSONString(lm[1]))
 		}
 		upsert(MyOnlineRadioStation{
 			ID:                 id,
@@ -831,6 +866,249 @@ func extractBalancedInner(doc string, start int, tagName string) string {
 
 func isTagBoundary(c byte) bool {
 	return c == '>' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '/'
+}
+
+// IsPlaceholderImageURL reports whether rawURL looks like a 1x1 tracking pixel,
+// lazy-load spacer, blank/transparent placeholder, or generic MyOnlineRadio site banner.
+func IsPlaceholderImageURL(rawURL string) bool {
+	s := strings.ToLower(strings.TrimSpace(rawURL))
+	if s == "" || strings.HasPrefix(s, "data:") || strings.HasPrefix(s, "javascript:") || strings.HasPrefix(s, "#") {
+		return true
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return true
+	}
+	if u.Hostname() != "" && morTrackerHostRe.MatchString(u.Hostname()) {
+		return true
+	}
+	if strings.Contains(u.Path, "/public/img/logo/myonlineradio") {
+		return true
+	}
+	if strings.Contains(u.Path, "/tr") && strings.Contains(u.Hostname(), "facebook.") {
+		return true
+	}
+	if morPlaceholderRe.MatchString(u.Path) {
+		return true
+	}
+	if strings.HasSuffix(u.Path, "/a.gif") {
+		return true
+	}
+	if u.RawQuery != "" && strings.Contains(u.RawQuery, "ba_pixel_id") {
+		return true
+	}
+	return false
+}
+
+func isUnsupportedRasterURL(rawURL string) bool {
+	lower := strings.ToLower(strings.TrimSpace(rawURL))
+	if i := strings.IndexAny(lower, "?#"); i >= 0 {
+		lower = lower[:i]
+	}
+	return strings.HasSuffix(lower, ".svg") || strings.HasSuffix(lower, ".svgz")
+}
+
+func sanitizeStationLogoURL(baseURL, raw string) string {
+	resolved := resolveAbsoluteURL(baseURL, strings.TrimSpace(raw))
+	if resolved == "" || IsPlaceholderImageURL(resolved) || isUnsupportedRasterURL(resolved) {
+		return ""
+	}
+	return resolved
+}
+
+func parseHTMLAttrs(attrs string) map[string]string {
+	out := make(map[string]string)
+	for _, m := range morAttrPairRe.FindAllStringSubmatch(attrs, -1) {
+		key := strings.ToLower(m[1])
+		val := m[2]
+		if val == "" {
+			val = m[3]
+		}
+		if val == "" {
+			val = m[4]
+		}
+		out[key] = strings.TrimSpace(html.UnescapeString(val))
+	}
+	return out
+}
+
+func isArchiveOrNewsRow(tagAttrs, inner string) bool {
+	attrs := parseHTMLAttrs(tagAttrs)
+	cls := strings.ToLower(attrs["class"])
+	if strings.Contains(cls, "newlistcontlink") {
+		return true
+	}
+	if strings.Contains(cls, "radio-result-row") && strings.Contains(cls, "fullw") {
+		return true
+	}
+	lowerInner := strings.ToLower(inner)
+	if strings.Contains(lowerInner, "<iframe") || strings.Contains(lowerInner, "feltöltve:") || strings.Contains(lowerInner, "feltoltve:") {
+		return true
+	}
+	return false
+}
+
+func pickBestSrcsetURL(srcset string) string {
+	bestURL := ""
+	bestWeight := -1.0
+	for _, part := range strings.Split(srcset, ",") {
+		fields := strings.Fields(strings.TrimSpace(part))
+		if len(fields) == 0 {
+			continue
+		}
+		candURL := fields[0]
+		weight := 1.0
+		if len(fields) >= 2 {
+			desc := strings.ToLower(fields[1])
+			if strings.HasSuffix(desc, "w") || strings.HasSuffix(desc, "x") {
+				if v, err := strconv.ParseFloat(desc[:len(desc)-1], 64); err == nil && v > 0 {
+					weight = v
+				}
+			}
+		}
+		if weight > bestWeight {
+			bestWeight = weight
+			bestURL = candURL
+		}
+	}
+	return bestURL
+}
+
+func extractImgTagLogoURL(baseURL, attrsStr string) string {
+	attrs := parseHTMLAttrs(attrsStr)
+	if attrs["width"] == "1" || attrs["height"] == "1" {
+		return ""
+	}
+	candidates := []string{
+		attrs["data-lazy-load"],
+		attrs["data-original"],
+		attrs["data-src"],
+		attrs["data-lazy-src"],
+		pickBestSrcsetURL(attrs["data-srcset"]),
+		pickBestSrcsetURL(attrs["srcset"]),
+		attrs["src"],
+	}
+	bestWebp := ""
+	for _, raw := range candidates {
+		resolved := sanitizeStationLogoURL(baseURL, raw)
+		if resolved == "" {
+			continue
+		}
+		lowerPath := resolved
+		if i := strings.IndexAny(lowerPath, "?#"); i >= 0 {
+			lowerPath = lowerPath[:i]
+		}
+		if strings.HasSuffix(strings.ToLower(lowerPath), ".webp") {
+			if bestWebp == "" {
+				bestWebp = resolved
+			}
+			continue
+		}
+		return resolved
+	}
+	// Individual MyOnlineRadio station pages serve WebP in src and provide a JPEG fallback in onerror.
+	if onErr := attrs["onerror"]; onErr != "" {
+		if m := morOnErrorSrcRe.FindStringSubmatch(onErr); m != nil {
+			if fb := sanitizeStationLogoURL(baseURL, m[1]); fb != "" {
+				return fb
+			}
+		}
+	}
+	return bestWebp
+}
+
+func extractStationLogoURL(baseURL, htmlFragment string) string {
+	best := ""
+	bestRank := -1
+	for _, m := range morImgTagRe.FindAllStringSubmatch(htmlFragment, -1) {
+		cand := extractImgTagLogoURL(baseURL, m[1])
+		if cand == "" {
+			continue
+		}
+		rank := logoQualityRank(cand)
+		if rank > bestRank {
+			bestRank = rank
+			best = cand
+		}
+	}
+	return best
+}
+
+// extractSearchResultLogos extracts slug -> logo URL mappings from MyOnlineRadio /kereses
+// station result cards (<a class="radio-result-row" href="mr3-bartok-radio">...<img src=".../play_250_250.jpg">).
+func extractSearchResultLogos(doc, baseURL string) map[string]string {
+	out := make(map[string]string)
+	for _, loc := range morOpenTagRe.FindAllStringSubmatchIndex(doc, -1) {
+		tagName := strings.ToLower(doc[loc[2]:loc[3]])
+		if tagName != "a" {
+			continue
+		}
+		attrsStr := doc[loc[4]:loc[5]]
+		attrs := parseHTMLAttrs(attrsStr)
+		cls := strings.ToLower(attrs["class"])
+		if !strings.Contains(cls, "radio-result-row") || strings.Contains(cls, "newlistcontlink") {
+			continue
+		}
+		href := strings.TrimSpace(attrs["href"])
+		if href == "" {
+			continue
+		}
+		pageURL := resolveAbsoluteURL(baseURL, href)
+		slug := stationPageSlug(pageURL)
+		if slug == "" {
+			continue
+		}
+		inner := extractBalancedInner(doc, loc[1], tagName)
+		logo := extractStationLogoURL(baseURL, inner)
+		if logo == "" {
+			continue
+		}
+		if prev := out[slug]; prev == "" || logoQualityRank(logo) > logoQualityRank(prev) {
+			out[slug] = logo
+		}
+	}
+	return out
+}
+
+func stationPageSlug(pageURL string) string {
+	if pageURL == "" {
+		return ""
+	}
+	u, err := url.Parse(pageURL)
+	if err != nil {
+		return ""
+	}
+	slug := strings.Trim(strings.ToLower(u.Path), "/")
+	if slug == "" || strings.Contains(slug, "/") {
+		return ""
+	}
+	return slug
+}
+
+func logoQualityRank(logoURL string) int {
+	lower := strings.ToLower(logoURL)
+	if lower == "" {
+		return -1
+	}
+	rank := 10
+	if strings.Contains(lower, "/radio_img/") {
+		rank += 20
+	}
+	if strings.Contains(lower, "play_512") {
+		rank += 30
+	} else if strings.Contains(lower, "play_300") {
+		rank += 25
+	} else if strings.Contains(lower, "play_250") {
+		rank += 20
+	} else if strings.Contains(lower, "list_45") {
+		rank += 1
+	}
+	if strings.Contains(lower, ".png") || strings.Contains(lower, ".jpg") || strings.Contains(lower, ".jpeg") {
+		rank += 5
+	} else if strings.Contains(lower, ".webp") {
+		rank -= 8
+	}
+	return rank
 }
 
 var genericRadioTokens = map[string]bool{

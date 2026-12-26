@@ -287,3 +287,181 @@ export interface MyOnlineRadioSearchResult {
   firmwareCompatible: boolean;
   warning?: string;
 }
+
+export type LogoFitMode = 'contain' | 'cover' | 'stretch';
+
+export type LogoColorMode =
+  | 'palette16'
+  | 'palette64'
+  | 'palette128'
+  | 'palette256'
+  | 'rgba32'
+  | 'rgb24';
+
+export interface LogoOptions {
+  size: number;
+  fit: LogoFitMode;
+  colorMode: LogoColorMode;
+  quality: number;
+  background: string; // "" for transparent, or "#rrggbb"
+}
+
+export interface LogoLimits {
+  maxDimension: number;
+  artworkDimension: number;
+  maxFileBytes: number;
+  maxFilenameLen: number;
+  maxStationNameBytes: number;
+  maxMapEntries: number;
+  maxUploadBytes: number;
+}
+
+export interface LogoOptionsResponse {
+  options: LogoOptions;
+  limits: LogoLimits;
+}
+
+export interface LogoMapEntry {
+  stationName: string;
+  filename: string;
+}
+
+export interface LogoFileInfo {
+  name: string;
+  size: number;
+  updatedAt: string;
+}
+
+export interface LogoMapResponse {
+  entries: LogoMapEntry[];
+  files: LogoFileInfo[];
+  count: number;
+}
+
+export type LogoSourceKind =
+  | 'radio_browser'
+  | 'myonlineradio'
+  | 'image_search'
+  | 'html_meta'
+  | 'origin_icon'
+  | 'manual_url'
+  | 'upload';
+
+export interface LogoCandidate {
+  url: string;
+  source: LogoSourceKind;
+  label: string;
+  score: number;
+  sizeHint?: number;
+  matchExact?: boolean;
+  generic?: boolean;
+}
+
+export interface LogoProcessResult {
+  width: number;
+  height: number;
+  colorMode: LogoColorMode;
+  quality: number;
+  paletteColors?: number;
+  sizeBytes: number;
+  sourceFormat: string;
+  sourceWidth: number;
+  sourceHeight: number;
+  adjusted?: boolean;
+  warning?: string;
+}
+
+export interface LogoUploadResult {
+  stationName: string;
+  filename: string;
+  sourceKind: LogoSourceKind;
+  sourceUrl?: string;
+  process: LogoProcessResult;
+}
+
+export interface LogoStationTarget {
+  rowId?: string;
+  index: number;
+  name: string;
+  url: string;
+  metaSource?: string;
+}
+
+export type LogoResultStatus =
+  | 'pending'
+  | 'saved'
+  | 'suggested'
+  | 'skipped'
+  | 'not_found'
+  | 'failed';
+
+export interface LogoStationResult {
+  rowId?: string;
+  index: number;
+  name: string;
+  url: string;
+  status: LogoResultStatus;
+  filename?: string;
+  sourceUrl?: string;
+  sourceKind?: LogoSourceKind;
+  sizeBytes?: number;
+  width?: number;
+  height?: number;
+  colorMode?: LogoColorMode;
+  candidates?: LogoCandidate[];
+  message?: string;
+  error?: string;
+  completed: boolean;
+}
+
+export type LogoJobPhase = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+
+export interface LogoJobSnapshot {
+  id: string;
+  scope: 'missing' | 'selected';
+  phase: LogoJobPhase;
+  options: LogoOptions;
+  total: number;
+  done: number;
+  saved: number;
+  suggested: number;
+  skipped: number;
+  notFound: number;
+  failed: number;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  error?: string;
+  results: LogoStationResult[];
+}
+
+export interface StartLogoJobRequest {
+  scope: 'missing' | 'selected';
+  stations: LogoStationTarget[];
+  options?: LogoOptions;
+  onlyMissing?: boolean;
+}
+
+export const LOGO_SIZE_PRESETS = [80, 96, 120, 136, 160, 200, 256] as const;
+
+export const LOGO_COLOR_MODE_LABELS: Record<LogoColorMode, string> = {
+  palette16: 'Indexelt PNG – 16 szín (4-bit)',
+  palette64: 'Indexelt PNG – 64 szín (6-bit)',
+  palette128: 'Indexelt PNG – 128 szín (7-bit)',
+  palette256: 'Indexelt PNG – 256 szín (8-bit, ajánlott)',
+  rgba32: 'Truecolor PNG – 32-bit RGBA (átlátszó)',
+  rgb24: 'Truecolor PNG – 24-bit RGB (háttérrel)',
+};
+
+export const DEFAULT_LOGO_OPTIONS: LogoOptions = {
+  size: 136,
+  fit: 'contain',
+  colorMode: 'palette256',
+  quality: 85,
+  background: '',
+};
+
+export function normalizeLogoKey(name: string): string {
+  const trimmed = name.trim();
+  return trimmed.startsWith('.') ? trimmed.slice(1).trim() : trimmed;
+}

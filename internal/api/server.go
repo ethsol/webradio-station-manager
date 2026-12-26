@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"fusionbeat-web-manager/internal/logo"
 	"fusionbeat-web-manager/internal/meta"
 	"fusionbeat-web-manager/internal/playlist"
 	"fusionbeat-web-manager/internal/radio"
@@ -28,6 +29,7 @@ const (
 type Config struct {
 	Radio         radio.RadioClient
 	Meta          *meta.Manager
+	Logo          *logo.Manager
 	RadioBrowser  *meta.RadioBrowserClient
 	MyOnlineRadio *meta.MyOnlineRadioClient
 	StaticFS      fs.FS
@@ -40,6 +42,7 @@ type Config struct {
 type Server struct {
 	radio         radio.RadioClient
 	meta          *meta.Manager
+	logo          *logo.Manager
 	radioBrowser  *meta.RadioBrowserClient
 	myOnlineRadio *meta.MyOnlineRadioClient
 	staticFS      fs.FS
@@ -73,10 +76,17 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.MyOnlineRadio == nil {
 		cfg.MyOnlineRadio = meta.NewMyOnlineRadioClient(meta.DefaultConfig())
 	}
+	if cfg.Logo == nil {
+		cfg.Logo = logo.NewManager(cfg.Radio, logo.Config{
+			MyOnlineRadio:  cfg.MyOnlineRadio,
+			ImageSearchURL: logo.DefaultImageSearchURL,
+		})
+	}
 
 	s := &Server{
 		radio:         cfg.Radio,
 		meta:          cfg.Meta,
+		logo:          cfg.Logo,
 		radioBrowser:  cfg.RadioBrowser,
 		myOnlineRadio: cfg.MyOnlineRadio,
 		staticFS:      cfg.StaticFS,
@@ -93,6 +103,9 @@ func NewServer(cfg Config) (*Server, error) {
 func (s *Server) Close() {
 	if s.meta != nil {
 		s.meta.Shutdown()
+	}
+	if s.logo != nil {
+		s.logo.Shutdown()
 	}
 }
 
@@ -113,6 +126,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/radio/logos/{name}", s.handleGetLogo)
 	s.mux.HandleFunc("PUT /api/radio/logos/{name}", s.handlePutLogo)
 	s.mux.HandleFunc("DELETE /api/radio/logos/{name}", s.handleDeleteLogo)
+	s.mux.HandleFunc("GET /api/logos/options", s.handleGetLogoOptions)
+	s.mux.HandleFunc("PUT /api/logos/options", s.handlePutLogoOptions)
+	s.mux.HandleFunc("GET /api/logos/map", s.handleGetLogoMap)
+	s.mux.HandleFunc("POST /api/logos/candidates", s.handleLogoCandidates)
+	s.mux.HandleFunc("POST /api/logos/upload", s.handleUploadLogo)
+	s.mux.HandleFunc("POST /api/logos/from-url", s.handleImportLogoFromURL)
+	s.mux.HandleFunc("POST /api/logos/preview", s.handlePreviewLogo)
+	s.mux.HandleFunc("DELETE /api/logos/station", s.handleDeleteStationLogo)
+	s.mux.HandleFunc("POST /api/logos/jobs", s.handleStartLogoJob)
+	s.mux.HandleFunc("GET /api/logos/jobs/current", s.handleGetCurrentLogoJob)
+	s.mux.HandleFunc("GET /api/logos/jobs/{id}", s.handleGetLogoJob)
+	s.mux.HandleFunc("GET /api/logos/jobs/{id}/events", s.handleLogoJobEvents)
+	s.mux.HandleFunc("POST /api/logos/jobs/{id}/cancel", s.handleCancelLogoJob)
 	s.mux.HandleFunc("POST /api/meta/jobs", s.handleStartMetaJob)
 	s.mux.HandleFunc("GET /api/meta/jobs/current", s.handleGetCurrentMetaJob)
 	s.mux.HandleFunc("GET /api/meta/jobs/{id}", s.handleGetMetaJob)
@@ -518,7 +544,13 @@ func (s *Server) handleGetLogo(w http.ResponseWriter, r *http.Request) {
 		s.writeRadioError(w, "read logo", err)
 		return
 	}
+	if name == logo.MapFilename {
+		contentType = "text/csv; charset=utf-8"
+	} else if strings.HasSuffix(strings.ToLower(name), ".png") {
+		contentType = "image/png"
+	}
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

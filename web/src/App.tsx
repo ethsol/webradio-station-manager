@@ -8,17 +8,32 @@ import {
 } from 'react';
 import {
   ApiError,
+  cancelLogoJob,
+  deleteStationLogo,
   exportPlaylist,
+  fetchCurrentLogoJob,
   fetchHealth,
+  fetchLogoMap,
+  fetchLogoOptions,
   fetchRadioStatus,
   fetchRadioStations,
   importPlaylistFile,
+  logoFileUrl,
+  logoJobEventsUrl,
   mergePlaylistFile,
+  startLogoJob,
   writeRadioStations,
 } from './api';
 import {
+  DEFAULT_LOGO_OPTIONS,
   EQUALIZER_GENRES,
+  normalizeLogoKey,
   type HealthResponse,
+  type LogoFileInfo,
+  type LogoJobSnapshot,
+  type LogoLimits,
+  type LogoMapEntry,
+  type LogoOptions,
   type MergeStrategy,
   type MetaApplyChange,
   type MetaStationInput,
@@ -28,8 +43,10 @@ import {
   type ValidationIssue,
 } from './types';
 import { AddStationModal } from './AddStationModal';
+import { LogoOptionsModal } from './LogoOptionsModal';
 import { MetaManagerPanel } from './MetaManagerPanel';
 import { MyOnlineRadioModal } from './MyOnlineRadioModal';
+import { StationLogoModal } from './StationLogoModal';
 import { MAX_NAME_BYTES, MAX_URL_BYTES, validateStations } from './validation';
 
 const MAX_HISTORY = 100;
@@ -117,6 +134,26 @@ export function App() {
     onSelectId?: (id: string, stationName: string) => void;
   }>({ open: false, initialQuery: '' });
 
+  // Logo management state
+  const [logoOptions, setLogoOptions] = useState<LogoOptions>(DEFAULT_LOGO_OPTIONS);
+  const [logoLimits, setLogoLimits] = useState<LogoLimits | null>(null);
+  const [logoEntries, setLogoEntries] = useState<LogoMapEntry[]>([]);
+  const [logoFiles, setLogoFiles] = useState<LogoFileInfo[]>([]);
+  const [logoRevision, setLogoRevision] = useState(1);
+  const [logoOptionsOpen, setLogoOptionsOpen] = useState(false);
+  const [stationLogoModal, setStationLogoModal] = useState<{
+    open: boolean;
+    stationName: string;
+    streamUrl: string;
+    metaSource?: string;
+    filename?: string;
+    size?: number;
+    initialCandidates?: LogoJobSnapshot['results'][number]['candidates'];
+  }>({ open: false, stationName: '', streamUrl: '' });
+  const [logoJob, setLogoJob] = useState<LogoJobSnapshot | null>(null);
+  const [logoJobExpanded, setLogoJobExpanded] = useState(true);
+  const logoEventSourceRef = useRef<EventSource | null>(null);
+
   const openInputRef = useRef<HTMLInputElement>(null);
   const mergeInputRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
@@ -197,17 +234,87 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [future.length, handleRedo, handleUndo, past.length]);
 
+  const refreshLogos = useCallback(async () => {
+    try {
+      const [mapRes, optsRes] = await Promise.all([fetchLogoMap(), fetchLogoOptions()]);
+      setLogoEntries(mapRes.entries ?? []);
+      setLogoFiles(mapRes.files ?? []);
+      setLogoOptions(optsRes.options);
+      setLogoLimits(optsRes.limits);
+      setLogoRevision((r) => r + 1);
+    } catch {
+      // Non-fatal: keep existing logo cache if backend briefly fails.
+    }
+  }, []);
+
+  const connectLogoJobStream = useCallback(
+    (jobId: string) => {
+      if (logoEventSourceRef.current) {
+        logoEventSourceRef.current.close();
+        logoEventSourceRef.current = null;
+      }
+      const es = new EventSource(logoJobEventsUrl(jobId));
+      logoEventSourceRef.current = es;
+      es.addEventListener('snapshot', (ev) => {
+        try {
+          const snap = JSON.parse((ev as MessageEvent).data) as LogoJobSnapshot;
+          setLogoJob(snap);
+          if (
+            snap.phase === 'completed' ||
+            snap.phase === 'cancelled' ||
+            snap.phase === 'failed'
+          ) {
+            es.close();
+            logoEventSourceRef.current = null;
+            void refreshLogos();
+            void fetchRadioStatus().then(setRadioStatus).catch(() => {});
+          }
+        } catch {
+          // Ignore malformed event.
+        }
+      });
+      es.onerror = () => {
+        es.close();
+        logoEventSourceRef.current = null;
+      };
+    },
+    [refreshLogos]
+  );
+
+  useEffect(() => {
+    return () => {
+      logoEventSourceRef.current?.close();
+      logoEventSourceRef.current = null;
+    };
+  }, []);
+
   const loadFromRadio = useCallback(async (recordHistory = false) => {
     setLoading(true);
     try {
-      const [h, s, list] = await Promise.all([
+      const [h, s, list, logoMapRes, logoOptsRes, currentJobRes] = await Promise.all([
         fetchHealth(),
         fetchRadioStatus(),
         fetchRadioStations(),
+        fetchLogoMap().catch(() => ({ entries: [], files: [], count: 0 })),
+        fetchLogoOptions().catch(() => null),
+        fetchCurrentLogoJob().catch(() => ({ job: null })),
       ]);
       const loadedRows = (list.stations ?? []).map(makeRow);
       setHealth(h);
       setRadioStatus(s);
+      setLogoEntries(logoMapRes.entries ?? []);
+      setLogoFiles(logoMapRes.files ?? []);
+      setLogoRevision((r) => r + 1);
+      if (logoOptsRes) {
+        setLogoOptions(logoOptsRes.options);
+        setLogoLimits(logoOptsRes.limits);
+      }
+      if (currentJobRes.job) {
+        setLogoJob(currentJobRes.job);
+        if (currentJobRes.job.phase === 'queued' || currentJobRes.job.phase === 'running') {
+          connectLogoJobStream(currentJobRes.job.id);
+        }
+      }
       if (recordHistory) {
         setRows((prev) => {
           setPast((p) => [...p, prev].slice(-MAX_HISTORY));
@@ -237,7 +344,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [connectLogoJobStream]);
 
   useEffect(() => {
     void loadFromRadio(false);
@@ -656,6 +763,124 @@ export function App() {
     []
   );
 
+  const logoLookup = useMemo(() => {
+    const fileMap = new Map<string, LogoFileInfo>();
+    for (const f of logoFiles) {
+      fileMap.set(f.name.toLowerCase(), f);
+    }
+    const exactMap = new Map<string, { filename: string; info?: LogoFileInfo }>();
+    const lowerMap = new Map<string, { filename: string; info?: LogoFileInfo }>();
+    for (const e of logoEntries) {
+      const key = normalizeLogoKey(e.stationName);
+      if (!key) continue;
+      const entry = { filename: e.filename, info: fileMap.get(e.filename.toLowerCase()) };
+      if (!exactMap.has(key)) exactMap.set(key, entry);
+      if (!lowerMap.has(key.toLowerCase())) lowerMap.set(key.toLowerCase(), entry);
+    }
+    return (stationName: string) => {
+      const key = normalizeLogoKey(stationName);
+      if (!key) return undefined;
+      return exactMap.get(key) ?? lowerMap.get(key.toLowerCase());
+    };
+  }, [logoEntries, logoFiles]);
+
+  const logoStats = useMemo(() => {
+    let present = 0;
+    for (const r of rows) {
+      const found = logoLookup(r.name);
+      if (found?.info) present++;
+    }
+    return { present, missing: Math.max(0, rows.length - present) };
+  }, [logoLookup, rows]);
+
+  const logoJobRunning = logoJob?.phase === 'queued' || logoJob?.phase === 'running';
+
+  const handleStartLogoSearch = async (scope: 'missing' | 'selected') => {
+    const targets =
+      scope === 'selected'
+        ? rows
+            .map((r, idx) => ({
+              rowId: r.id,
+              index: idx,
+              name: r.name,
+              url: r.url,
+              metaSource: r.metaSource || undefined,
+            }))
+            .filter((t) => selectedIds.has(t.rowId))
+        : rows
+            .map((r, idx) => ({
+              rowId: r.id,
+              index: idx,
+              name: r.name,
+              url: r.url,
+              metaSource: r.metaSource || undefined,
+            }))
+            .filter((t) => !logoLookup(t.name)?.info);
+
+    if (targets.length === 0) {
+      setNotice({
+        kind: 'info',
+        text:
+          scope === 'selected'
+            ? 'Jelölj ki legalább egy állomást a logókereséshez.'
+            : 'Minden állomás rendelkezik már logóval.',
+      });
+      return;
+    }
+
+    try {
+      const snap = await startLogoJob({
+        scope,
+        stations: targets,
+        options: logoOptions,
+        onlyMissing: scope === 'missing',
+      });
+      setLogoJob(snap);
+      setLogoJobExpanded(true);
+      connectLogoJobStream(snap.id);
+      setNotice({
+        kind: 'info',
+        text: `Logókeresés elindítva (${targets.length} állomás, ${logoOptions.size}×${logoOptions.size} px / ${logoOptions.colorMode}).`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Logókeresés indítása sikertelen.',
+      });
+    }
+  };
+
+  const handleCancelLogoJob = async () => {
+    if (!logoJob) return;
+    try {
+      const snap = await cancelLogoJob(logoJob.id);
+      setLogoJob(snap);
+      setNotice({ kind: 'info', text: 'Logókeresés megszakítva.' });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Megszakítás sikertelen.',
+      });
+    }
+  };
+
+  const handleQuickDeleteLogo = async (stationName: string) => {
+    try {
+      const res = await deleteStationLogo(stationName);
+      await refreshLogos();
+      void fetchRadioStatus().then(setRadioStatus).catch(() => {});
+      setNotice({
+        kind: 'success',
+        text: `„${stationName}” logó törölve (${res.removedFilename}).`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Logó törlése sikertelen.',
+      });
+    }
+  };
+
   const isHealthy = health?.status === 'ok';
 
   return (
@@ -735,6 +960,18 @@ export function App() {
               : warningIssues.length > 0
                 ? `Érvényes (${warningIssues.length} figyelmeztetés)`
                 : 'Érvényes V3 (5+1 opcio.)'}
+          </span>
+        </article>
+
+        <article className="card">
+          <span className="card-label">Logók (PNG / map.csv)</span>
+          <strong className="card-value">
+            {logoStats.present} / {rows.length}
+          </strong>
+          <span className="card-meta">
+            {logoStats.missing > 0
+              ? `${logoStats.missing} hiányzik · ${logoOptions.size}px ${logoOptions.colorMode}`
+              : `Teljes · ${logoOptions.size}px ${logoOptions.colorMode}`}
           </span>
         </article>
       </section>
@@ -886,6 +1123,143 @@ export function App() {
           </span>
         </div>
 
+        <div className="toolbar toolbar-logo" aria-label="LOGO eszköztár">
+          <div className="toolbar-group">
+            <span className="logo-toolbar-title">LOGO</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => void handleStartLogoSearch('missing')}
+              disabled={logoJobRunning || logoStats.missing === 0}
+              title="Minden hiányzó állomáslogó keresése (Radio Browser + weboldal ikonok)"
+            >
+              Hiányzó logók keresése ({logoStats.missing})
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleStartLogoSearch('selected')}
+              disabled={logoJobRunning || selectedCount === 0}
+              title="Logó keresése a kijelölt állomásokhoz"
+            >
+              Kijelöltek keresése ({selectedCount})
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setLogoOptionsOpen(true)}
+            >
+              Logo options ({logoOptions.size}px · {logoOptions.colorMode})
+            </button>
+            {logoJobRunning && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => void handleCancelLogoJob()}
+              >
+                Megszakítás
+              </button>
+            )}
+          </div>
+          <span className="muted small">
+            Megvan: {logoStats.present} · Hiányzik: {logoStats.missing}
+          </span>
+        </div>
+
+        {logoJob && (
+          <div className="logo-job-panel" role="status">
+            <div className="logo-job-header">
+              <div className="logo-job-summary">
+                <strong>
+                  Logókeresés ({logoJob.scope === 'missing' ? 'Hiányzók' : 'Kijelöltek'}):{' '}
+                  {logoJob.phase === 'running' || logoJob.phase === 'queued'
+                    ? 'Folyamatban…'
+                    : logoJob.phase === 'cancelled'
+                      ? 'Megszakítva'
+                      : 'Kész'}
+                </strong>
+                <span className="muted small">
+                  {logoJob.done}/{logoJob.total} · Mentve: <strong>{logoJob.saved}</strong> ·
+                  Javaslat: <strong>{logoJob.suggested ?? 0}</strong> · Kihagyva:{' '}
+                  {logoJob.skipped} · Nincs találat: {logoJob.notFound} · Hiba: {logoJob.failed}
+                </span>
+              </div>
+              <div className="toolbar-group">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setLogoJobExpanded((v) => !v)}
+                >
+                  {logoJobExpanded ? 'Részletek elrejtése' : 'Részletek'}
+                </button>
+                {!logoJobRunning && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setLogoJob(null)}
+                  >
+                    Bezárás
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="progress-track">
+              <div
+                className="progress-fill"
+                style={{
+                  width: `${logoJob.total > 0 ? Math.round((logoJob.done / logoJob.total) * 100) : 0}%`,
+                }}
+              />
+            </div>
+            {logoJobExpanded && logoJob.results.length > 0 && (
+              <ul className="logo-job-results">
+                {logoJob.results.map((r, idx) => (
+                  <li key={`${r.rowId ?? idx}-${r.name}`} className={`logo-job-row status-${r.status}`}>
+                    <span className="logo-job-name">{r.name || '(névtelen)'}</span>
+                    <span className={`badge badge-logo-${r.status}`}>
+                      {r.status === 'saved'
+                        ? 'Mentve'
+                        : r.status === 'suggested'
+                          ? 'Javaslat'
+                          : r.status === 'skipped'
+                            ? 'Kihagyva'
+                            : r.status === 'not_found'
+                              ? 'Nincs találat'
+                              : r.status === 'failed'
+                                ? 'Hiba'
+                                : 'Folyamatban'}
+                    </span>
+                    <span className="muted small logo-job-msg" title={r.message || r.error || ''}>
+                      {r.message || r.error || ''}
+                    </span>
+                    {r.status === 'suggested' && r.candidates && r.candidates.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          const matchingRow = rows.find((row) => row.id === r.rowId) ?? rows[r.index];
+                          const info = logoLookup(r.name);
+                          setStationLogoModal({
+                            open: true,
+                            stationName: r.name,
+                            streamUrl: r.url,
+                            metaSource: matchingRow?.metaSource || undefined,
+                            filename: info?.info ? info.filename : undefined,
+                            size: info?.info?.size,
+                            initialCandidates: r.candidates,
+                          });
+                        }}
+                      >
+                        Kiválasztás ({r.candidates.length})
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         {allIssues.length > 0 && (
           <div
             className={`issues-panel ${errorIssues.length > 0 ? 'issues-error' : 'issues-warn'}`}
@@ -943,6 +1317,7 @@ export function App() {
                     />
                   </th>
                   <th className="col-idx">#</th>
+                  <th className="col-logo">Logó</th>
                   <th className="col-name">Név</th>
                   <th className="col-url">Stream URL</th>
                   <th className="col-fav">Kedv.</th>
@@ -962,6 +1337,8 @@ export function App() {
                     (g) => g.toLowerCase() === row.genre.toLowerCase()
                   );
                   const isSelected = selectedIds.has(row.id);
+                  const logoInfo = logoLookup(row.name);
+                  const hasLogo = Boolean(logoInfo?.info);
 
                   return (
                     <tr
@@ -981,6 +1358,50 @@ export function App() {
                         />
                       </td>
                       <td className="col-idx mono">{idx + 1}</td>
+                      <td className="col-logo">
+                        <div className="logo-cell">
+                          <button
+                            type="button"
+                            className={`logo-thumb-btn ${hasLogo ? '' : 'logo-thumb-missing'}`}
+                            onClick={() =>
+                              setStationLogoModal({
+                                open: true,
+                                stationName: row.name,
+                                streamUrl: row.url,
+                                metaSource: row.metaSource || undefined,
+                                filename: hasLogo ? logoInfo?.filename : undefined,
+                                size: logoInfo?.info?.size,
+                              })
+                            }
+                            title={
+                              hasLogo
+                                ? `${logoInfo?.filename} (${logoInfo?.info?.size} B) – kattints a cseréhez`
+                                : 'Hiányzó logó – kattints a feltöltéshez vagy kereséshez'
+                            }
+                          >
+                            {hasLogo && logoInfo ? (
+                              <img
+                                src={logoFileUrl(logoInfo.filename, logoRevision)}
+                                alt=""
+                                className="logo-thumb-img"
+                              />
+                            ) : (
+                              <span className="logo-missing-label">Hiányzik</span>
+                            )}
+                          </button>
+                          {hasLogo && (
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-danger logo-mini-del"
+                              title="Logó törlése"
+                              aria-label={`${row.name} logójának törlése`}
+                              onClick={() => void handleQuickDeleteLogo(row.name)}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      </td>
                       <td>
                         <input
                           type="text"
@@ -1143,9 +1564,41 @@ export function App() {
         onSelectId={morModal.onSelectId}
       />
 
+      <LogoOptionsModal
+        open={logoOptionsOpen}
+        initialOptions={logoOptions}
+        limits={logoLimits}
+        onClose={() => setLogoOptionsOpen(false)}
+        onSaved={(opts) => {
+          setLogoOptions(opts);
+          setNotice({
+            kind: 'success',
+            text: `Logo options mentve: ${opts.size}×${opts.size} px, ${opts.fit}, ${opts.colorMode}.`,
+          });
+        }}
+      />
+
+      <StationLogoModal
+        open={stationLogoModal.open}
+        stationName={stationLogoModal.stationName}
+        streamUrl={stationLogoModal.streamUrl}
+        metaSource={stationLogoModal.metaSource}
+        currentFilename={stationLogoModal.filename}
+        currentSize={stationLogoModal.size}
+        initialCandidates={stationLogoModal.initialCandidates}
+        logoRevision={logoRevision}
+        options={logoOptions}
+        onClose={() => setStationLogoModal((prev) => ({ ...prev, open: false }))}
+        onChanged={(msg) => {
+          setNotice({ kind: 'success', text: msg });
+          void refreshLogos();
+          void fetchRadioStatus().then(setRadioStatus).catch(() => {});
+        }}
+      />
+
       <footer className="footer">
-        FusionBeat Web Station Manager · A logó-átalakító és a fizikai ESP32 kliens a következő
-        lépésekben érkezik.
+        FusionBeat Web Station Manager · 1. Fázis teljes (V3 lista, META Manager, keresők,
+        logókereső/konverter). A fizikai ESP32 kliens a 2. Fázisban érkezik.
       </footer>
     </div>
   );

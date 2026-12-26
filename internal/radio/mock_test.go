@@ -95,6 +95,11 @@ func TestMockRadioClientSeedIfEmpty(t *testing.T) {
 	if len(seeded) == 0 {
 		t.Fatal("expected seeded stations, got 0")
 	}
+	for _, st := range seeded {
+		if st.Name == "" || bytes.Contains([]byte(st.Name), []byte("(Mock)")) {
+			t.Errorf("unexpected seeded station name: %q", st.Name)
+		}
+	}
 
 	// Overwrite with empty list; SeedIfEmpty must not re-populate an existing file.
 	if err := client.WriteStations(ctx, []Station{}); err != nil {

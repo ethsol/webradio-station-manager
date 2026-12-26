@@ -67,21 +67,21 @@ func (m *MockRadioClient) SeedIfEmpty(ctx context.Context) error {
 
 	samples := []Station{
 		{
-			Name:       "Bartók Rádió (Mock)",
+			Name:       "Bartók Rádió",
 			URL:        "https://icast.connectmedia.hu/4741/mr3.mp3",
 			Favorite:   true,
 			Genre:      "",
 			MetaSource: "",
 		},
 		{
-			Name:       "Petőfi Rádió (Mock)",
+			Name:       "Petőfi Rádió",
 			URL:        "https://icast.connectmedia.hu/4738/mr2.mp3",
 			Favorite:   true,
 			Genre:      "Pop",
 			MetaSource: "198",
 		},
 		{
-			Name:       "SomaFM Groove Salad (Mock)",
+			Name:       "SomaFM Groove Salad",
 			URL:        "https://ice1.somafm.com/groovesalad-128-mp3",
 			Favorite:   false,
 			Genre:      "",
