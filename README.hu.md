@@ -6,6 +6,8 @@ Platformfüggetlen, böngészőből használható állomáslista-, metaadat- és
 
 Repó: <https://github.com/ethsol/webradio-station-manager>
 
+![WebRadio Station Manager — Main UI](docs/images/main-hu.png)
+
 ## Áttekintés
 
 A **WebRadio Station Manager** egy független, nulláról írt, saját fejlesztésű Go + React alkalmazás, amellyel bármilyen asztali operációs rendszeren (Windows, Linux, macOS) vagy Docker konténerben kényelmesen kezelhetők a webrádiós állomáslisták, metaadat-források és állomáslogók — a böngésző CORS, Mixed Content, Private Network Access és nem szabványos `ICY 200 OK` korlátozásai nélkül.
@@ -25,6 +27,11 @@ A **WebRadio Station Manager** egy független, nulláról írt, saját fejleszt�
 - **Előkészített stub**: A `yobbradio` kliens váz az `ENABLE_YOBBRADIO=false` feature flag mögött található, alapértelmezetten rejtve.
 
 Részletes protokoll-, V3 TSV-, `map.csv`- és képszabályok: [docs/architecture-and-protocol.md](docs/architecture-and-protocol.md).
+
+## Képernyőképek
+
+### META Manager (Két-menetes ICY / Ogg / Icecast Analizátor)
+![WebRadio Station Manager — META Manager](docs/images/meta-hu.png)
 
 ## Telepítés és indítás
 
