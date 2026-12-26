@@ -27,7 +27,9 @@ import {
   type StationField,
   type ValidationIssue,
 } from './types';
+import { AddStationModal } from './AddStationModal';
 import { MetaManagerPanel } from './MetaManagerPanel';
+import { MyOnlineRadioModal } from './MyOnlineRadioModal';
 import { MAX_NAME_BYTES, MAX_URL_BYTES, validateStations } from './validation';
 
 const MAX_HISTORY = 100;
@@ -106,6 +108,14 @@ export function App() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [dirty, setDirty] = useState(false);
   const [lastLoaded, setLastLoaded] = useState<Date | null>(null);
+
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [morModal, setMorModal] = useState<{
+    open: boolean;
+    initialQuery: string;
+    targetLabel?: string;
+    onSelectId?: (id: string, stationName: string) => void;
+  }>({ open: false, initialQuery: '' });
 
   const openInputRef = useRef<HTMLInputElement>(null);
   const mergeInputRef = useRef<HTMLInputElement>(null);
@@ -311,6 +321,64 @@ export function App() {
       rowRefs.current.get(newRow.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
   };
+
+  const handleAddStations = useCallback(
+    (newStations: Station[]) => {
+      if (newStations.length === 0) return;
+      const created = newStations.map(makeRow);
+      setServerIssues([]);
+      commitRows((prev) => [...prev, ...created]);
+      setNotice({
+        kind: 'success',
+        text:
+          created.length === 1
+            ? `„${created[0].name || 'Állomás'}” hozzáadva a listához (Undo-val visszavonható).`
+            : `${created.length} állomás hozzáadva a listához (Undo-val visszavonható).`,
+      });
+      const last = created[created.length - 1];
+      window.requestAnimationFrame(() => {
+        rowRefs.current.get(last.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    },
+    [commitRows]
+  );
+
+  const openMyOnlineRadioForRow = useCallback(
+    (rowId: string, stationName: string) => {
+      setMorModal({
+        open: true,
+        initialQuery: stationName,
+        targetLabel: stationName || rowId,
+        onSelectId: (id) => {
+          setServerIssues([]);
+          commitRows((prev) =>
+            prev.map((row) => (row.id === rowId ? { ...row, metaSource: id } : row))
+          );
+          setNotice({
+            kind: 'success',
+            text: `MyOnlineRadio ID (${id}) beírva a(z) „${stationName || rowId}” sorba (Undo-val visszavonható).`,
+          });
+        },
+      });
+    },
+    [commitRows]
+  );
+
+  const openStandaloneMyOnlineRadio = useCallback(() => {
+    const selectedRows = rows.filter((r) => selectedIds.has(r.id));
+    if (selectedRows.length === 1) {
+      openMyOnlineRadioForRow(selectedRows[0].id, selectedRows[0].name);
+      return;
+    }
+    setMorModal({
+      open: true,
+      initialQuery: '',
+      targetLabel: undefined,
+      onSelectId: undefined,
+    });
+  }, [openMyOnlineRadioForRow, rows, selectedIds]);
+
+  const existingUrls = useMemo(() => rows.map((r) => r.url), [rows]);
 
   const handleFieldChange = <K extends keyof Station>(
     id: string,
@@ -768,8 +836,25 @@ export function App() {
 
         <div className="toolbar toolbar-secondary">
           <div className="toolbar-group">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setAddModalOpen(true)}
+              disabled={busy}
+            >
+              + Állomás hozzáadása
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={openStandaloneMyOnlineRadio}
+              disabled={busy}
+              title="Önálló MyOnlineRadio numerikus ID kereső"
+            >
+              MyOnlineRadio ID kereső
+            </button>
             <button type="button" className="btn" onClick={handleAddRow} disabled={busy}>
-              + Sor hozzáadása
+              + Üres sor
             </button>
             <button
               type="button"
@@ -959,19 +1044,30 @@ export function App() {
                         {genreErr && <div className="field-error">{genreErr}</div>}
                       </td>
                       <td>
-                        <input
-                          type="text"
-                          className={`cell-input mono ${metaErr ? 'input-invalid' : ''}`}
-                          value={row.metaSource}
-                          onChange={(e) =>
-                            handleFieldChange(row.id, 'metaSource', e.target.value)
-                          }
-                          placeholder="Üres / 198 / https://.../status-json.xsl"
-                          title={
-                            metaErr ||
-                            'Üres: beágyazott ICY/Ogg · 1–9 számjegy: MyOnlineRadio ID · http(s) URL (max. 255 ASCII, %20, # és credentials nélkül)'
-                          }
-                        />
+                        <div className="meta-input-group">
+                          <input
+                            type="text"
+                            className={`cell-input mono ${metaErr ? 'input-invalid' : ''}`}
+                            value={row.metaSource}
+                            onChange={(e) =>
+                              handleFieldChange(row.id, 'metaSource', e.target.value)
+                            }
+                            placeholder="Üres / 198 / https://.../status-json.xsl"
+                            title={
+                              metaErr ||
+                              'Üres: beágyazott ICY/Ogg · 1–9 számjegy: MyOnlineRadio ID · http(s) URL (max. 255 ASCII, %20, # és credentials nélkül)'
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="icon-btn mor-cell-btn"
+                            onClick={() => openMyOnlineRadioForRow(row.id, row.name)}
+                            title="MyOnlineRadio ID keresése"
+                            aria-label="MyOnlineRadio ID keresése"
+                          >
+                            ID
+                          </button>
+                        </div>
                         {metaErr && <div className="field-error">{metaErr}</div>}
                       </td>
                       <td className="col-actions">
@@ -1021,11 +1117,35 @@ export function App() {
         selectedStations={selectedMetaInputs}
         onApply={handleApplyMetaChanges}
         onNotice={handleMetaNotice}
+        onOpenMyOnlineRadio={openMyOnlineRadioForRow}
+      />
+
+      <AddStationModal
+        open={addModalOpen}
+        existingUrls={existingUrls}
+        onClose={() => setAddModalOpen(false)}
+        onAddStations={handleAddStations}
+        onOpenMyOnlineRadio={(initialQuery, onPick) =>
+          setMorModal({
+            open: true,
+            initialQuery,
+            targetLabel: initialQuery || 'Manuális állomás',
+            onSelectId: (id) => onPick(id),
+          })
+        }
+      />
+
+      <MyOnlineRadioModal
+        open={morModal.open}
+        initialQuery={morModal.initialQuery}
+        targetLabel={morModal.targetLabel}
+        onClose={() => setMorModal((prev) => ({ ...prev, open: false }))}
+        onSelectId={morModal.onSelectId}
       />
 
       <footer className="footer">
-        FusionBeat Web Station Manager · A logó-átalakító, a külön Radio Browser hozzáadó modál és a
-        MyOnlineRadio ID kereső a következő lépésekben érkezik.
+        FusionBeat Web Station Manager · A logó-átalakító és a fizikai ESP32 kliens a következő
+        lépésekben érkezik.
       </footer>
     </div>
   );

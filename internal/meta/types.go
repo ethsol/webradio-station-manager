@@ -81,6 +81,7 @@ type Config struct {
 	Workers             int
 	RadioBrowserURL     string
 	RadioBrowserMaxAlts int
+	MyOnlineRadioURL    string
 	WaitDuration3m      time.Duration
 	WaitDuration5m      time.Duration
 	InsecureSkipVerify  bool // Intended for local TLS httptest servers in unit tests only.
@@ -100,6 +101,7 @@ func DefaultConfig() Config {
 		Workers:             8,
 		RadioBrowserURL:     "https://de1.api.radio-browser.info",
 		RadioBrowserMaxAlts: 3,
+		MyOnlineRadioURL:    "https://myonlineradio.hu",
 		WaitDuration3m:      3 * time.Minute,
 		WaitDuration5m:      5 * time.Minute,
 		Now:                 time.Now,
@@ -137,6 +139,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.RadioBrowserMaxAlts <= 0 {
 		c.RadioBrowserMaxAlts = d.RadioBrowserMaxAlts
+	}
+	if c.MyOnlineRadioURL == "" {
+		c.MyOnlineRadioURL = d.MyOnlineRadioURL
 	}
 	if c.WaitDuration3m <= 0 {
 		c.WaitDuration3m = d.WaitDuration3m

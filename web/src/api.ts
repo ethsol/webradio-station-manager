@@ -3,7 +3,11 @@ import type {
   MergeResponse,
   MergeStrategy,
   MetaJobSnapshot,
+  MyOnlineRadioCountry,
+  MyOnlineRadioSearchResult,
   ParseResponse,
+  RadioBrowserSearchParams,
+  RadioBrowserSearchResult,
   RadioStatus,
   StartMetaJobRequest,
   Station,
@@ -128,4 +132,45 @@ export function cancelMetaJob(id: string): Promise<MetaJobSnapshot> {
 
 export function metaJobEventsUrl(id: string): string {
   return `/api/meta/jobs/${encodeURIComponent(id)}/events`;
+}
+
+export function searchRadioBrowser(
+  params: RadioBrowserSearchParams,
+  signal?: AbortSignal
+): Promise<RadioBrowserSearchResult> {
+  const qs = new URLSearchParams();
+  if (params.name?.trim()) qs.set('name', params.name.trim());
+  if (params.country?.trim()) qs.set('country', params.country.trim());
+  if (params.countrycode?.trim()) qs.set('countrycode', params.countrycode.trim());
+  if (params.language?.trim()) qs.set('language', params.language.trim());
+  if (params.tag?.trim()) qs.set('tag', params.tag.trim());
+  if (params.limit && params.limit > 0) qs.set('limit', String(params.limit));
+  if (params.order) qs.set('order', params.order);
+  if (params.hidebroken !== undefined) qs.set('hidebroken', String(params.hidebroken));
+  const suffix = qs.toString();
+  return fetchJson<RadioBrowserSearchResult>(
+    `/api/search/radiobrowser${suffix ? `?${suffix}` : ''}`,
+    { signal }
+  );
+}
+
+export function searchMyOnlineRadio(
+  query: string,
+  country = 'HU',
+  limit = 20,
+  signal?: AbortSignal
+): Promise<MyOnlineRadioSearchResult> {
+  const qs = new URLSearchParams();
+  qs.set('q', query.trim());
+  if (country.trim()) qs.set('country', country.trim());
+  if (limit > 0) qs.set('limit', String(limit));
+  return fetchJson<MyOnlineRadioSearchResult>(`/api/search/myonlineradio?${qs.toString()}`, {
+    signal,
+  });
+}
+
+export function fetchMyOnlineRadioCountries(): Promise<{ countries: MyOnlineRadioCountry[] }> {
+  return fetchJson<{ countries: MyOnlineRadioCountry[] }>(
+    '/api/search/myonlineradio/countries'
+  );
 }

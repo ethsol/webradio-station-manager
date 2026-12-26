@@ -22,6 +22,7 @@ interface MetaManagerPanelProps {
   selectedStations: MetaStationInput[];
   onApply: (changes: MetaApplyChange[]) => void;
   onNotice: (kind: 'info' | 'success' | 'warning' | 'error', text: string) => void;
+  onOpenMyOnlineRadio?: (rowId: string, stationName: string) => void;
 }
 
 const ACTIVE_PHASES = new Set<MetaJobPhase>(['queued', 'pass1', 'waiting', 'pass2']);
@@ -125,6 +126,7 @@ export function MetaManagerPanel({
   selectedStations,
   onApply,
   onNotice,
+  onOpenMyOnlineRadio,
 }: MetaManagerPanelProps) {
   const [mode, setMode] = useState<MetaMode>('once');
   const [timeoutSec, setTimeoutSec] = useState<number>(8);
@@ -649,6 +651,16 @@ export function MetaManagerPanel({
                         <div className="muted">
                           {cand?.note || res.message || res.error || '—'}
                         </div>
+                        {onOpenMyOnlineRadio && !res.protected && (
+                          <button
+                            type="button"
+                            className="btn btn-sm meta-mor-btn"
+                            onClick={() => onOpenMyOnlineRadio(res.rowId, res.name)}
+                            title="MyOnlineRadio numerikus ID keresése ehhez az állomáshoz"
+                          >
+                            MyOnlineRadio ID keresése
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

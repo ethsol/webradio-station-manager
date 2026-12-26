@@ -221,3 +221,69 @@ export interface MetaApplyChange {
   applyUrl: boolean;
   applyMetaSource: boolean;
 }
+
+export interface RadioBrowserStation {
+  id: string;
+  name: string;
+  url: string;
+  originalUrl?: string;
+  bitrate: number;
+  codec: string;
+  country: string;
+  countryCode: string;
+  language: string;
+  tags: string[];
+  favicon: string;
+  homepage?: string;
+  votes: number;
+  clickCount: number;
+  valid: boolean;
+  issue?: string;
+}
+
+export interface RadioBrowserSearchParams {
+  name?: string;
+  country?: string;
+  countrycode?: string;
+  language?: string;
+  tag?: string;
+  limit?: number;
+  order?: 'votes' | 'clickcount' | 'name' | 'bitrate';
+  hidebroken?: boolean;
+}
+
+export interface RadioBrowserSearchResult {
+  stations: RadioBrowserStation[];
+  count: number;
+  limit: number;
+  query?: string;
+}
+
+export interface MyOnlineRadioCountry {
+  code: string;
+  domain: string;
+  firmwareCompatible: boolean;
+}
+
+export interface MyOnlineRadioStation {
+  id: string;
+  name: string;
+  country: string;
+  domain: string;
+  pageUrl?: string;
+  logoUrl?: string;
+  currentTitle?: string;
+  exactMatch: boolean;
+  firmwareCompatible: boolean;
+  source: string;
+}
+
+export interface MyOnlineRadioSearchResult {
+  stations: MyOnlineRadioStation[];
+  count: number;
+  query: string;
+  country: string;
+  domain: string;
+  firmwareCompatible: boolean;
+  warning?: string;
+}

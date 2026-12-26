@@ -26,23 +26,27 @@ const (
 
 // Config configures the HTTP API and SPA server.
 type Config struct {
-	Radio     radio.RadioClient
-	Meta      *meta.Manager
-	StaticFS  fs.FS
-	Version   string
-	Logger    *slog.Logger
-	StartedAt time.Time
+	Radio         radio.RadioClient
+	Meta          *meta.Manager
+	RadioBrowser  *meta.RadioBrowserClient
+	MyOnlineRadio *meta.MyOnlineRadioClient
+	StaticFS      fs.FS
+	Version       string
+	Logger        *slog.Logger
+	StartedAt     time.Time
 }
 
 // Server exposes the REST API and embedded frontend SPA.
 type Server struct {
-	radio     radio.RadioClient
-	meta      *meta.Manager
-	staticFS  fs.FS
-	version   string
-	logger    *slog.Logger
-	startedAt time.Time
-	mux       *http.ServeMux
+	radio         radio.RadioClient
+	meta          *meta.Manager
+	radioBrowser  *meta.RadioBrowserClient
+	myOnlineRadio *meta.MyOnlineRadioClient
+	staticFS      fs.FS
+	version       string
+	logger        *slog.Logger
+	startedAt     time.Time
+	mux           *http.ServeMux
 }
 
 // NewServer constructs an HTTP handler wired to the given RadioClient and SPA filesystem.
@@ -63,15 +67,23 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Meta == nil {
 		cfg.Meta = meta.NewManager(meta.DefaultConfig())
 	}
+	if cfg.RadioBrowser == nil {
+		cfg.RadioBrowser = meta.NewRadioBrowserClient(meta.DefaultConfig())
+	}
+	if cfg.MyOnlineRadio == nil {
+		cfg.MyOnlineRadio = meta.NewMyOnlineRadioClient(meta.DefaultConfig())
+	}
 
 	s := &Server{
-		radio:     cfg.Radio,
-		meta:      cfg.Meta,
-		staticFS:  cfg.StaticFS,
-		version:   cfg.Version,
-		logger:    cfg.Logger,
-		startedAt: cfg.StartedAt,
-		mux:       http.NewServeMux(),
+		radio:         cfg.Radio,
+		meta:          cfg.Meta,
+		radioBrowser:  cfg.RadioBrowser,
+		myOnlineRadio: cfg.MyOnlineRadio,
+		staticFS:      cfg.StaticFS,
+		version:       cfg.Version,
+		logger:        cfg.Logger,
+		startedAt:     cfg.StartedAt,
+		mux:           http.NewServeMux(),
 	}
 	s.routes()
 	return s, nil
@@ -106,6 +118,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/meta/jobs/{id}", s.handleGetMetaJob)
 	s.mux.HandleFunc("GET /api/meta/jobs/{id}/events", s.handleMetaJobEvents)
 	s.mux.HandleFunc("POST /api/meta/jobs/{id}/cancel", s.handleCancelMetaJob)
+	s.mux.HandleFunc("GET /api/search/radiobrowser", s.handleSearchRadioBrowser)
+	s.mux.HandleFunc("GET /api/search/myonlineradio", s.handleSearchMyOnlineRadio)
+	s.mux.HandleFunc("GET /api/search/myonlineradio/countries", s.handleMyOnlineRadioCountries)
 	s.mux.HandleFunc("/api/", s.handleAPINotFound)
 	s.mux.HandleFunc("/", s.handleSPA)
 }

@@ -14,9 +14,7 @@ type Analyzer struct {
 	httpClient *http.Client
 }
 
-// NewAnalyzer creates a new Analyzer configured with the provided options.
-func NewAnalyzer(cfg Config) *Analyzer {
-	c := cfg.withDefaults()
+func newHTTPClient(c Config) *http.Client {
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout: c.DialTimeout,
@@ -29,7 +27,7 @@ func NewAnalyzer(cfg Config) *Analyzer {
 		ResponseHeaderTimeout: c.HTTPTimeout,
 		DisableKeepAlives:     true,
 	}
-	httpClient := &http.Client{
+	return &http.Client{
 		Timeout:   c.HTTPTimeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -39,9 +37,14 @@ func NewAnalyzer(cfg Config) *Analyzer {
 			return nil
 		},
 	}
+}
+
+// NewAnalyzer creates a new Analyzer configured with the provided options.
+func NewAnalyzer(cfg Config) *Analyzer {
+	c := cfg.withDefaults()
 	return &Analyzer{
 		cfg:        c,
-		httpClient: httpClient,
+		httpClient: newHTTPClient(c),
 	}
 }
 
