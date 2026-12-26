@@ -71,7 +71,7 @@ func TestMockRadioClientStationsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if status.Mode != "mock" || !status.Connected || status.StationCount != 2 {
+	if status.Mode != ModeLocal || !status.Connected || status.StationCount != 2 {
 		t.Errorf("unexpected status: %+v", status)
 	}
 }

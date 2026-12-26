@@ -48,7 +48,7 @@ func NewDownloader(cfg Config) *Downloader {
 		Timeout:   c.DownloadTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedir {
-				return fmt.Errorf("%w: túl sok átirányítás (max. %d)", ErrDownloadFailed, maxRedir)
+				return fmt.Errorf("%w: too many redirects (max %d)", ErrDownloadFailed, maxRedir)
 			}
 			if _, err := ValidateHTTPURL(req.URL.String()); err != nil {
 				return err
@@ -72,7 +72,7 @@ func NewDownloader(cfg Config) *Downloader {
 func ValidateHTTPURL(raw string) (*url.URL, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return nil, fmt.Errorf("%w: üres URL", ErrInvalidURL)
+		return nil, fmt.Errorf("%w: empty URL", ErrInvalidURL)
 	}
 	u, err := url.Parse(s)
 	if err != nil {
@@ -80,13 +80,13 @@ func ValidateHTTPURL(raw string) (*url.URL, error) {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("%w: csak http:// és https:// címek engedélyezettek", ErrInvalidURL)
+		return nil, fmt.Errorf("%w: only http:// and https:// URLs are allowed", ErrInvalidURL)
 	}
 	if u.Hostname() == "" {
-		return nil, fmt.Errorf("%w: hiányzó hosztnév", ErrInvalidURL)
+		return nil, fmt.Errorf("%w: missing hostname", ErrInvalidURL)
 	}
 	if u.User != nil {
-		return nil, fmt.Errorf("%w: bejelentkezési adatokat tartalmazó URL nem engedélyezett", ErrInvalidURL)
+		return nil, fmt.Errorf("%w: URLs containing credentials are not allowed", ErrInvalidURL)
 	}
 	return u, nil
 }
@@ -107,7 +107,7 @@ func (d *Downloader) FetchImageWithReferer(ctx context.Context, rawURL, referer 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: hibás kérés: %v", ErrDownloadFailed, err)
+		return nil, "", fmt.Errorf("%w: invalid request: %v", ErrDownloadFailed, err)
 	}
 	req.Header.Set("User-Agent", d.userAgent)
 	req.Header.Set("Accept", "image/png,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,image/*;q=0.8")
@@ -131,10 +131,10 @@ func (d *Downloader) FetchImageWithReferer(ctx context.Context, rawURL, referer 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("%w: HTTP %d válasz (%s)", ErrDownloadFailed, resp.StatusCode, u.Host)
+		return nil, "", fmt.Errorf("%w: HTTP %d response (%s)", ErrDownloadFailed, resp.StatusCode, u.Host)
 	}
 	if resp.ContentLength > d.maxBytes {
-		return nil, "", fmt.Errorf("%w: a letöltendő fájl (%d bájt) meghaladja a limitet (%d bájt)", ErrImageTooLarge, resp.ContentLength, d.maxBytes)
+		return nil, "", fmt.Errorf("%w: remote file size (%d bytes) exceeds limit (%d bytes)", ErrImageTooLarge, resp.ContentLength, d.maxBytes)
 	}
 
 	rawCT := resp.Header.Get("Content-Type")
@@ -146,7 +146,7 @@ func (d *Downloader) FetchImageWithReferer(ctx context.Context, rawURL, referer 
 	}
 	// Reject clearly non-image MIME types early before reading the full body.
 	if mediaType != "" && !isAllowedImageContentType(mediaType) {
-		return nil, "", fmt.Errorf("%w: nem kép Content-Type: %q", ErrUnsupportedFormat, mediaType)
+		return nil, "", fmt.Errorf("%w: non-image Content-Type: %q", ErrUnsupportedFormat, mediaType)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, d.maxBytes+1))
@@ -154,18 +154,18 @@ func (d *Downloader) FetchImageWithReferer(ctx context.Context, rawURL, referer 
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, "", ctx.Err()
 		}
-		return nil, "", fmt.Errorf("%w: olvasási hiba: %v", ErrDownloadFailed, err)
+		return nil, "", fmt.Errorf("%w: read error: %v", ErrDownloadFailed, err)
 	}
 	if int64(len(data)) > d.maxBytes {
-		return nil, "", fmt.Errorf("%w: a letöltött kép meghaladja a megengedett %d bájtos limitet", ErrImageTooLarge, d.maxBytes)
+		return nil, "", fmt.Errorf("%w: downloaded image exceeds the %d-byte limit", ErrImageTooLarge, d.maxBytes)
 	}
 	if len(data) == 0 {
-		return nil, "", fmt.Errorf("%w: üres válasz érkezett", ErrDownloadFailed)
+		return nil, "", fmt.Errorf("%w: empty response received", ErrDownloadFailed)
 	}
 
 	format := DetectImageFormat(data)
 	if format == "" {
-		return nil, "", fmt.Errorf("%w: a válasz tartalma nem érvényes kép (magic bytes ellenőrzés sikertelen)", ErrUnsupportedFormat)
+		return nil, "", fmt.Errorf("%w: response body is not a valid image (magic bytes check failed)", ErrUnsupportedFormat)
 	}
 	return data, format, nil
 }
@@ -247,7 +247,7 @@ func (d *Downloader) FetchJSON(ctx context.Context, rawURL string, maxBytes int6
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: JSON válasz túl nagy", ErrImageTooLarge)
+		return nil, fmt.Errorf("%w: JSON response too large", ErrImageTooLarge)
 	}
 	return data, nil
 }

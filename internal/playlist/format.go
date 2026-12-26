@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/radio"
 )
 
 const (
@@ -174,7 +174,7 @@ func ValidateStations(stations []radio.Station) ([]ValidationIssue, bool) {
 			Field:    "row",
 			Severity: SeverityError,
 			Code:     "too_many_stations",
-			Message:  fmt.Sprintf("A lista legfeljebb %d állomást tartalmazhat (jelenleg: %d).", MaxStations, len(stations)),
+			Message:  fmt.Sprintf("Playlist can contain at most %d stations (current: %d).", MaxStations, len(stations)),
 		})
 	}
 	for i, st := range stations {
@@ -187,7 +187,7 @@ func ValidateStations(stations []radio.Station) ([]ValidationIssue, bool) {
 // Parse parses a FusionBeat V3 (or compatible V2/legacy) tab-separated playlist.
 func Parse(raw string) (ParseResult, error) {
 	if !utf8.ValidString(raw) {
-		return ParseResult{}, fmt.Errorf("a fájl nem érvényes UTF-8 kódolású szöveg")
+		return ParseResult{}, fmt.Errorf("file is not valid UTF-8 text")
 	}
 
 	result := ParseResult{
@@ -215,7 +215,7 @@ func Parse(raw string) (ParseResult, error) {
 					Field:    "row",
 					Severity: SeverityError,
 					Code:     "comment_control_chars",
-					Message:  fmt.Sprintf("%d. sor: vezérlőkarakter a megjegyzéssorban.", lineNum),
+					Message:  fmt.Sprintf("Line %d: control character in comment line.", lineNum),
 				})
 				continue
 			}
@@ -227,7 +227,7 @@ func Parse(raw string) (ParseResult, error) {
 						Field:    "row",
 						Severity: SeverityError,
 						Code:     "schema_not_header",
-						Message:  fmt.Sprintf("%d. sor: a %s fejlécnek az állomások előtt kell szerepelnie.", lineNum, line),
+						Message:  fmt.Sprintf("Line %d: %s header must appear before station rows.", lineNum, line),
 					})
 					continue
 				}
@@ -248,7 +248,7 @@ func Parse(raw string) (ParseResult, error) {
 				Field:    "row",
 				Severity: SeverityError,
 				Code:     "too_few_columns",
-				Message:  fmt.Sprintf("%d. sor: legalább 2 tabulátorral elválasztott oszlop szükséges (Név, URL).", lineNum),
+				Message:  fmt.Sprintf("Line %d: at least 2 tab-separated columns are required (Name, URL).", lineNum),
 			})
 			result.Stations = append(result.Stations, radio.Station{Name: cols[0]})
 			continue
@@ -263,7 +263,7 @@ func Parse(raw string) (ParseResult, error) {
 					Field:    "row",
 					Severity: SeverityError,
 					Code:     "control_chars",
-					Message:  fmt.Sprintf("%d. sor: tiltott vezérlőkarakter a sorban.", lineNum),
+					Message:  fmt.Sprintf("Line %d: forbidden control character in row.", lineNum),
 				})
 				break
 			}
@@ -292,7 +292,7 @@ func Parse(raw string) (ParseResult, error) {
 						Field:    "favorite",
 						Severity: SeverityError,
 						Code:     "invalid_favorite",
-						Message:  fmt.Sprintf("%d. sor: a Kedvenc mező értéke csak '0' vagy '1' lehet.", lineNum),
+						Message:  fmt.Sprintf("Line %d: Favorite field must be '0' or '1'.", lineNum),
 					})
 				}
 			default:
@@ -302,7 +302,7 @@ func Parse(raw string) (ParseResult, error) {
 					Field:    "favorite",
 					Severity: SeverityError,
 					Code:     "invalid_favorite",
-					Message:  fmt.Sprintf("%d. sor: érvénytelen Kedvenc érték (%q); csak '0' vagy '1' engedélyezett.", lineNum, favRaw),
+					Message:  fmt.Sprintf("Line %d: invalid Favorite value (%q); only '0' or '1' is allowed.", lineNum, favRaw),
 				})
 			}
 		} else if result.HasV3Header {
@@ -312,7 +312,7 @@ func Parse(raw string) (ParseResult, error) {
 				Field:    "favorite",
 				Severity: SeverityError,
 				Code:     "missing_favorite_column",
-				Message:  fmt.Sprintf("%d. sor: FusionBeat V3 formátumban a 3. (Kedvenc) oszlop kötelező.", lineNum),
+				Message:  fmt.Sprintf("Line %d: column 3 (Favorite) is required in FusionBeat V3 format.", lineNum),
 			})
 		}
 
@@ -362,7 +362,7 @@ func Parse(raw string) (ParseResult, error) {
 					Field:    "row",
 					Severity: SeverityWarning,
 					Code:     "extra_columns_ignored",
-					Message:  fmt.Sprintf("%d. sor: a %d. oszlopon túli (%d db) extra mező figyelmen kívül marad.", lineNum, extraStart, len(cols)-extraStart),
+					Message:  fmt.Sprintf("Line %d: %d extra column(s) beyond column %d ignored.", lineNum, len(cols)-extraStart, extraStart),
 				})
 			}
 		}
@@ -376,7 +376,7 @@ func Parse(raw string) (ParseResult, error) {
 			Field:    "row",
 			Severity: SeverityError,
 			Code:     "too_many_stations",
-			Message:  fmt.Sprintf("A lista legfeljebb %d állomást tartalmazhat (jelenleg: %d).", MaxStations, len(result.Stations)),
+			Message:  fmt.Sprintf("Playlist can contain at most %d stations (current: %d).", MaxStations, len(result.Stations)),
 		})
 	}
 	result.Issues = append(result.Issues, validateFavoriteLimit(result.Stations)...)
@@ -531,14 +531,14 @@ func Merge(existing, incoming []radio.Station, strategy MergeStrategy) MergeResu
 func validateName(row, line int, name string) []ValidationIssue {
 	var issues []ValidationIssue
 	if strings.TrimSpace(name) == "" {
-		issues = append(issues, issue(row, line, "name", SeverityError, "name_required", "Az állomás neve kötelező."))
+		issues = append(issues, issue(row, line, "name", SeverityError, "name_required", "Station name is required."))
 		return issues
 	}
 	if strings.Contains(name, "\t") || hasControlChars(name) {
-		issues = append(issues, issue(row, line, "name", SeverityError, "name_control_chars", "Az állomás neve nem tartalmazhat tabulátort vagy vezérlőkaraktert."))
+		issues = append(issues, issue(row, line, "name", SeverityError, "name_control_chars", "Station name must not contain tabs or control characters."))
 	}
 	if len(name) > MaxNameBytes {
-		issues = append(issues, issue(row, line, "name", SeverityError, "name_too_long", fmt.Sprintf("Az állomás neve túl hosszú (%d bájt, max. %d).", len(name), MaxNameBytes)))
+		issues = append(issues, issue(row, line, "name", SeverityError, "name_too_long", fmt.Sprintf("Station name is too long (%d bytes, max %d).", len(name), MaxNameBytes)))
 	}
 	return issues
 }
@@ -549,12 +549,12 @@ func validateGenre(row, line int, genre string) []ValidationIssue {
 	}
 	if len(genre) > MaxGenreBytes {
 		return []ValidationIssue{
-			issue(row, line, "genre", SeverityError, "genre_too_long", fmt.Sprintf("A műfaj kód túl hosszú (%d bájt, max. %d).", len(genre), MaxGenreBytes)),
+			issue(row, line, "genre", SeverityError, "genre_too_long", fmt.Sprintf("Genre code is too long (%d bytes, max %d).", len(genre), MaxGenreBytes)),
 		}
 	}
 	if _, ok := CanonicalGenre(genre); !ok {
 		return []ValidationIssue{
-			issue(row, line, "genre", SeverityError, "genre_invalid", fmt.Sprintf("Ismeretlen EQ műfaj: %q. Engedélyezett: %s.", genre, strings.Join(EqualizerGenres, ", "))),
+			issue(row, line, "genre", SeverityError, "genre_invalid", fmt.Sprintf("Unknown EQ genre: %q. Allowed: %s.", genre, strings.Join(EqualizerGenres, ", "))),
 		}
 	}
 	return nil
@@ -566,41 +566,41 @@ func validateMetaSource(row, line int, value string) []ValidationIssue {
 	}
 	if len(value) > MaxMetaSourceBytes {
 		return []ValidationIssue{
-			issue(row, line, "metaSource", SeverityError, "meta_too_long", fmt.Sprintf("A META ID / URL túl hosszú (%d karakter, max. %d).", len(value), MaxMetaSourceBytes)),
+			issue(row, line, "metaSource", SeverityError, "meta_too_long", fmt.Sprintf("META ID / URL is too long (%d characters, max %d).", len(value), MaxMetaSourceBytes)),
 		}
 	}
 	if isAllASCIIDigits(value) {
 		if len(value) > MaxMyOnlineRadioIDDigits {
 			return []ValidationIssue{
-				issue(row, line, "metaSource", SeverityError, "meta_id_too_long", fmt.Sprintf("A MyOnlineRadio ID legfeljebb %d számjegy lehet.", MaxMyOnlineRadioIDDigits)),
+				issue(row, line, "metaSource", SeverityError, "meta_id_too_long", fmt.Sprintf("MyOnlineRadio ID can be at most %d digits.", MaxMyOnlineRadioIDDigits)),
 			}
 		}
 		return nil
 	}
 	if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
 		return []ValidationIssue{
-			issue(row, line, "metaSource", SeverityError, "meta_invalid_format", "A META ID / URL csak üres, 1–9 számjegyű ID, vagy http:// / https:// URL lehet."),
+			issue(row, line, "metaSource", SeverityError, "meta_invalid_format", "META ID / URL must be empty, a 1-9 digit ID, or an http:// / https:// URL."),
 		}
 	}
 	return validateURL(row, line, "metaSource", value, false)
 }
 
 func validateURL(row, line int, field, value string, isStream bool) []ValidationIssue {
-	label := "A META URL"
+	label := "META URL"
 	if isStream {
-		label = "A stream URL"
+		label = "Stream URL"
 	}
 
 	if value == "" {
 		if isStream {
-			return []ValidationIssue{issue(row, line, field, SeverityError, "url_required", "A stream URL kötelező.")}
+			return []ValidationIssue{issue(row, line, field, SeverityError, "url_required", "Stream URL is required.")}
 		}
 		return nil
 	}
 
 	if len(value) > MaxURLBytes {
 		return []ValidationIssue{
-			issue(row, line, field, SeverityError, "url_too_long", fmt.Sprintf("%s túl hosszú (%d karakter, max. %d ASCII karakter).", label, len(value), MaxURLBytes)),
+			issue(row, line, field, SeverityError, "url_too_long", fmt.Sprintf("%s is too long (%d characters, max %d ASCII characters).", label, len(value), MaxURLBytes)),
 		}
 	}
 
@@ -612,20 +612,20 @@ func validateURL(row, line int, field, value string, isStream bool) []Validation
 		schemeLen = 7
 	default:
 		return []ValidationIssue{
-			issue(row, line, field, SeverityError, "url_scheme", fmt.Sprintf("%s csak http:// vagy https:// protokollal kezdődhet.", label)),
+			issue(row, line, field, SeverityError, "url_scheme", fmt.Sprintf("%s must start with http:// or https://.", label)),
 		}
 	}
 
 	if len(value) == schemeLen {
 		return []ValidationIssue{
-			issue(row, line, field, SeverityError, "url_missing_host", fmt.Sprintf("%s nem tartalmaz hosztnevet.", label)),
+			issue(row, line, field, SeverityError, "url_missing_host", fmt.Sprintf("%s is missing a hostname.", label)),
 		}
 	}
 
 	first := value[schemeLen]
 	if first == '/' || first == ':' || first == '?' || first == '#' || first == '@' {
 		return []ValidationIssue{
-			issue(row, line, field, SeverityError, "url_invalid_host", fmt.Sprintf("%s érvénytelen hosztnévvel kezdődik.", label)),
+			issue(row, line, field, SeverityError, "url_invalid_host", fmt.Sprintf("%s starts with an invalid hostname.", label)),
 		}
 	}
 
@@ -660,32 +660,32 @@ func validateURL(row, line int, field, value string, isStream bool) []Validation
 	}
 
 	if hasSpace {
-		issues = append(issues, issue(row, line, field, SeverityError, "url_space", fmt.Sprintf("%s nem tartalmazhat szóközt; használd a %%20 kódolást.", label)))
+		issues = append(issues, issue(row, line, field, SeverityError, "url_space", fmt.Sprintf("%s must not contain spaces; use %%20 encoding.", label)))
 	}
 	if hasNonASCII {
-		issues = append(issues, issue(row, line, field, SeverityError, "url_non_ascii", fmt.Sprintf("%s kizárólag ASCII karaktereket tartalmazhat.", label)))
+		issues = append(issues, issue(row, line, field, SeverityError, "url_non_ascii", fmt.Sprintf("%s must contain only ASCII characters.", label)))
 	}
 	if hasControl {
-		issues = append(issues, issue(row, line, field, SeverityError, "url_control_chars", fmt.Sprintf("%s nem tartalmazhat vezérlőkaraktert.", label)))
+		issues = append(issues, issue(row, line, field, SeverityError, "url_control_chars", fmt.Sprintf("%s must not contain control characters.", label)))
 	}
 	if hasFragment {
-		issues = append(issues, issue(row, line, field, SeverityError, "url_fragment", fmt.Sprintf("%s nem tartalmazhat '#' fragment részt.", label)))
+		issues = append(issues, issue(row, line, field, SeverityError, "url_fragment", fmt.Sprintf("%s must not contain a '#' fragment.", label)))
 	}
 	if hasBackslash {
-		issues = append(issues, issue(row, line, field, SeverityError, "url_backslash", fmt.Sprintf("%s nem tartalmazhat '\\' karaktert.", label)))
+		issues = append(issues, issue(row, line, field, SeverityError, "url_backslash", fmt.Sprintf("%s must not contain a '\\' character.", label)))
 	}
 	if hasCredentials {
-		issues = append(issues, issue(row, line, field, SeverityError, "url_credentials", fmt.Sprintf("%s nem tartalmazhat bejelentkezési adatokat (user:pass@).", label)))
+		issues = append(issues, issue(row, line, field, SeverityError, "url_credentials", fmt.Sprintf("%s must not contain credentials (user:pass@).", label)))
 	}
 
 	if len(issues) == 0 {
 		parsed, err := url.Parse(value)
 		if err != nil || parsed.Hostname() == "" {
-			issues = append(issues, issue(row, line, field, SeverityError, "url_parse", fmt.Sprintf("%s nem érvényes URL.", label)))
+			issues = append(issues, issue(row, line, field, SeverityError, "url_parse", fmt.Sprintf("%s is not a valid URL.", label)))
 		} else if portStr := parsed.Port(); portStr != "" {
 			port, err := strconv.Atoi(portStr)
 			if err != nil || port < 1 || port > 65535 {
-				issues = append(issues, issue(row, line, field, SeverityError, "url_invalid_port", fmt.Sprintf("%s érvénytelen portszámot tartalmaz (%s).", label, portStr)))
+				issues = append(issues, issue(row, line, field, SeverityError, "url_invalid_port", fmt.Sprintf("%s contains an invalid port number (%s).", label, portStr)))
 			}
 		}
 	}
@@ -705,7 +705,7 @@ func validateFavoriteLimit(stations []radio.Station) []ValidationIssue {
 	}
 	return []ValidationIssue{
 		issue(-1, 0, "favorite", SeverityError, "too_many_favorites",
-			fmt.Sprintf("Legfeljebb %d egyedi kedvenc állomás engedélyezett (jelenleg: %d).", MaxFavorites, len(seen))),
+			fmt.Sprintf("At most %d unique favorite stations are allowed (current: %d).", MaxFavorites, len(seen))),
 	}
 }
 
@@ -716,7 +716,7 @@ func validateLearnedGain(row, line int, tenths *int16) []ValidationIssue {
 	if *tenths < MinLearnedGainTenthsDB || *tenths > MaxLearnedGainTenthsDB {
 		return []ValidationIssue{
 			issue(row, line, "learnedGainTenthsDb", SeverityError, "gain_out_of_range",
-				fmt.Sprintf("A tanult jelszint (%.1f dB) kívül esik a tartományon (-15.0 .. +6.0 dB).", float64(*tenths)/10.0)),
+				fmt.Sprintf("Learned gain (%.1f dB) is out of range (-15.0 .. +6.0 dB).", float64(*tenths)/10.0)),
 		}
 	}
 	return nil
@@ -725,24 +725,24 @@ func validateLearnedGain(row, line int, tenths *int16) []ValidationIssue {
 func parseLearnedGain(row, line int, raw string) (int16, *ValidationIssue) {
 	if len(raw) > MaxGainFieldBytes {
 		it := issue(row, line, "learnedGainTenthsDb", SeverityError, "gain_invalid",
-			fmt.Sprintf("%d. sor: túl hosszú jelszint-érték (%q).", line, raw))
+			fmt.Sprintf("Line %d: learned gain value is too long (%q).", line, raw))
 		return 0, &it
 	}
 	if strings.TrimSpace(raw) != raw {
 		it := issue(row, line, "learnedGainTenthsDb", SeverityError, "gain_invalid",
-			fmt.Sprintf("%d. sor: érvénytelen jelszint-érték (%q).", line, raw))
+			fmt.Sprintf("Line %d: invalid learned gain value (%q).", line, raw))
 		return 0, &it
 	}
 	parsed, err := strconv.ParseFloat(raw, 64)
 	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
 		it := issue(row, line, "learnedGainTenthsDb", SeverityError, "gain_invalid",
-			fmt.Sprintf("%d. sor: érvénytelen jelszint-érték (%q).", line, raw))
+			fmt.Sprintf("Line %d: invalid learned gain value (%q).", line, raw))
 		return 0, &it
 	}
 	tenths := math.Round(parsed * 10.0)
 	if tenths < MinLearnedGainTenthsDB || tenths > MaxLearnedGainTenthsDB {
 		it := issue(row, line, "learnedGainTenthsDb", SeverityError, "gain_out_of_range",
-			fmt.Sprintf("%d. sor: a jelszint (%s dB) kívül esik a tartományon (-15.0 .. +6.0 dB).", line, raw))
+			fmt.Sprintf("Line %d: learned gain (%s dB) is out of range (-15.0 .. +6.0 dB).", line, raw))
 		return 0, &it
 	}
 	return int16(tenths), nil

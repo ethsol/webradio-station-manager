@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,31 +14,55 @@ import (
 	"sync/atomic"
 	"time"
 
-	"fusionbeat-web-manager/internal/playlist"
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/playlist"
+	"webradio-station-manager/internal/radio"
 )
 
 // AppSettings holds user-configurable runtime settings persisted to disk.
 type AppSettings struct {
-	RadioMode string `json:"radioMode"` // "mock" or "esp32"
-	RadioIP   string `json:"radioIp"`   // e.g. "192.168.1.50" or "http://fusionbeat.local"
+	RadioMode string `json:"radioMode"`          // "local" (legacy "mock"), "fusionbeat" (legacy "esp32"), or "yobbradio"
+	RadioIP   string `json:"radioIp"`            // e.g. "192.168.1.50" or "http://fusionbeat.local"
+	Language  string `json:"language,omitempty"` // "hu" or "en"
 }
 
 func defaultAppSettings() AppSettings {
 	return AppSettings{
-		RadioMode: "mock",
+		RadioMode: radio.ModeLocal,
 		RadioIP:   "",
+		Language:  "hu",
 	}
 }
 
-func (a AppSettings) normalize() AppSettings {
-	mode := strings.ToLower(strings.TrimSpace(a.RadioMode))
-	if mode != "esp32" {
-		mode = "mock"
+func normalizeLanguage(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "en":
+		return "en"
+	case "hu":
+		return "hu"
+	default:
+		return ""
+	}
+}
+
+func (a AppSettings) normalize(yobbEnabled bool, fallbackOnDisabled bool) (AppSettings, error) {
+	mode, err := radio.NormalizeRadioMode(a.RadioMode)
+	if err != nil {
+		return AppSettings{}, err
+	}
+	if mode == radio.ModeYobbRadio && !yobbEnabled {
+		if fallbackOnDisabled {
+			mode = radio.ModeLocal
+		} else {
+			return AppSettings{}, radio.ErrYobbRadioDisabled()
+		}
 	}
 	a.RadioMode = mode
 	a.RadioIP = strings.TrimSpace(a.RadioIP)
-	return a
+	a.Language = normalizeLanguage(a.Language)
+	if a.Language == "" {
+		a.Language = "hu"
+	}
+	return a, nil
 }
 
 // SyncJobPhase describes the lifecycle of a radio Read/Write synchronization job.
@@ -58,6 +83,7 @@ type SyncJobSnapshot struct {
 	Phase      SyncJobPhase       `json:"phase"`
 	Step       string             `json:"step"`
 	Message    string             `json:"message"`
+	Params     map[string]string  `json:"params,omitempty"`
 	Current    int                `json:"current"`
 	Total      int                `json:"total"`
 	Percent    int                `json:"percent"`
@@ -70,6 +96,12 @@ type SyncJobSnapshot struct {
 
 func (s *SyncJobSnapshot) clone() SyncJobSnapshot {
 	cp := *s
+	if len(s.Params) > 0 {
+		cp.Params = make(map[string]string, len(s.Params))
+		for k, v := range s.Params {
+			cp.Params[k] = v
+		}
+	}
 	if s.FinishedAt != nil {
 		t := *s.FinishedAt
 		cp.FinishedAt = &t
@@ -95,11 +127,13 @@ type managedSyncJob struct {
 }
 
 type syncCoordinator struct {
-	mu           sync.RWMutex
-	settingsPath string
-	settings     AppSettings
-	lastStatus   *radio.Status
-	lastSyncedAt *time.Time
+	mu               sync.RWMutex
+	settingsPath     string
+	yobbRadioEnabled bool
+	logger           *slog.Logger
+	settings         AppSettings
+	lastStatus       *radio.Status
+	lastSyncedAt     *time.Time
 
 	seq      atomic.Uint64
 	activeID string
@@ -108,21 +142,41 @@ type syncCoordinator struct {
 	cancelFn context.CancelFunc
 }
 
-func newSyncCoordinator(settingsPath string) *syncCoordinator {
+func newSyncCoordinator(settingsPath string, yobbRadioEnabled bool, logger *slog.Logger) *syncCoordinator {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	sc := &syncCoordinator{
-		settingsPath: settingsPath,
-		settings:     defaultAppSettings(),
-		jobs:         make(map[string]*managedSyncJob),
+		settingsPath:     settingsPath,
+		yobbRadioEnabled: yobbRadioEnabled,
+		logger:           logger,
+		settings:         defaultAppSettings(),
+		jobs:             make(map[string]*managedSyncJob),
 	}
 	if settingsPath != "" {
 		if data, err := os.ReadFile(settingsPath); err == nil {
 			var loaded AppSettings
 			if err := json.Unmarshal(data, &loaded); err == nil {
-				sc.settings = loaded.normalize()
+				rawMode := strings.ToLower(strings.TrimSpace(loaded.RadioMode))
+				norm, normErr := loaded.normalize(yobbRadioEnabled, true)
+				if normErr != nil {
+					logger.Warn("invalid radioMode in settings.json; falling back to local", "radioMode", loaded.RadioMode, "error", normErr)
+				} else {
+					if rawMode == radio.ModeYobbRadio && !yobbRadioEnabled {
+						logger.Warn("yobbradio mode in settings.json is disabled; falling back to local", "env", radio.EnvEnableYobbRadio)
+					}
+					sc.settings = norm
+				}
+			} else {
+				logger.Warn("failed to parse settings.json; using defaults", "path", settingsPath, "error", err)
 			}
 		}
 	}
 	return sc
+}
+
+func (sc *syncCoordinator) isYobbRadioEnabled() bool {
+	return sc.yobbRadioEnabled
 }
 
 func (sc *syncCoordinator) getSettings() AppSettings {
@@ -132,7 +186,17 @@ func (sc *syncCoordinator) getSettings() AppSettings {
 }
 
 func (sc *syncCoordinator) setSettings(next AppSettings) (AppSettings, error) {
-	next = next.normalize()
+	sc.mu.RLock()
+	prevLang := sc.settings.Language
+	sc.mu.RUnlock()
+	if strings.TrimSpace(next.Language) == "" {
+		next.Language = prevLang
+	}
+	normalized, err := next.normalize(sc.yobbRadioEnabled, false)
+	if err != nil {
+		return AppSettings{}, err
+	}
+	next = normalized
 	if next.RadioIP != "" {
 		norm, err := radio.NormalizeBaseURL(next.RadioIP)
 		if err != nil {
@@ -218,7 +282,7 @@ func (sc *syncCoordinator) startJob(op, target string, run func(ctx context.Cont
 	sc.mu.Lock()
 	if sc.activeID != "" {
 		sc.mu.Unlock()
-		return SyncJobSnapshot{}, errors.New("már folyamatban van egy rádió szinkronizálási művelet")
+		return SyncJobSnapshot{}, errors.New("a radio synchronization job is already running")
 	}
 	id := fmt.Sprintf("sync-%d-%d", time.Now().Unix(), sc.seq.Add(1))
 	now := time.Now().UTC()
@@ -229,7 +293,7 @@ func (sc *syncCoordinator) startJob(op, target string, run func(ctx context.Cont
 			Target:    target,
 			Phase:     SyncPhaseQueued,
 			Step:      "start",
-			Message:   "Előkészítés...",
+			Message:   "Preparing...",
 			Percent:   0,
 			StartedAt: now,
 			UpdatedAt: now,
@@ -263,6 +327,15 @@ func (sc *syncCoordinator) startJob(op, target string, run func(ctx context.Cont
 			sc.update(mj, func(s *SyncJobSnapshot) {
 				s.Step = p.Step
 				s.Message = p.Message
+				if len(p.Params) > 0 {
+					cp := make(map[string]string, len(p.Params))
+					for k, v := range p.Params {
+						cp[k] = v
+					}
+					s.Params = cp
+				} else {
+					s.Params = nil
+				}
 				s.Current = p.Current
 				s.Total = p.Total
 				s.Percent = p.Percent
@@ -283,7 +356,7 @@ func (sc *syncCoordinator) startJob(op, target string, run func(ctx context.Cont
 		sc.setLastSyncedAt(finished)
 		if res.Player != nil || res.Storage != nil {
 			st := radio.Status{
-				Mode:         "esp32",
+				Mode:         radio.ModeFusionBeat,
 				Target:       target,
 				Connected:    true,
 				StationCount: res.StationCount,
@@ -309,10 +382,10 @@ func (sc *syncCoordinator) startJob(op, target string, run func(ctx context.Cont
 			s.Percent = 100
 			s.Step = "done"
 			if op == "read" {
-				s.Message = fmt.Sprintf("Beolvasva: %d állomás, %d logó (%d letöltve, %d naprakész).",
+				s.Message = fmt.Sprintf("Read: %d station(s), %d logo(s) (%d downloaded, %d up to date).",
 					res.StationCount, res.LogoCount, res.Downloaded, res.Skipped)
 			} else {
-				s.Message = fmt.Sprintf("Feltöltve: %d állomás, %d új/módosított logó, %d törölve, %d változatlan.",
+				s.Message = fmt.Sprintf("Uploaded: %d station(s), %d new/updated logo(s), %d deleted, %d unchanged.",
 					res.StationCount, res.Uploaded, res.Deleted, res.Skipped)
 			}
 			cp := res
@@ -380,7 +453,7 @@ func (sc *syncCoordinator) subscribe(id string) (<-chan SyncJobSnapshot, func(),
 	defer sc.mu.Unlock()
 	mj, ok := sc.jobs[id]
 	if !ok {
-		return nil, nil, errors.New("szinkronizálási feladat nem található")
+		return nil, nil, errors.New("sync job not found")
 	}
 	ch := make(chan SyncJobSnapshot, 8)
 	ch <- mj.snap.clone()
@@ -416,11 +489,13 @@ func (sc *syncCoordinator) shutdown() {
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.sync.getSettings()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"radioMode":    cfg.RadioMode,
-		"radioIp":      cfg.RadioIP,
-		"lastStatus":   s.sync.getLastStatus(),
-		"lastSyncedAt": s.sync.getLastSyncedAt(),
-		"syncJob":      s.sync.latestSnapshot(),
+		"radioMode":        cfg.RadioMode,
+		"radioIp":          cfg.RadioIP,
+		"language":         cfg.Language,
+		"yobbradioEnabled": s.sync.isYobbRadioEnabled(),
+		"lastStatus":       s.sync.getLastStatus(),
+		"lastSyncedAt":     s.sync.getLastSyncedAt(),
+		"syncJob":          s.sync.latestSnapshot(),
 	})
 }
 
@@ -432,7 +507,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hibás beállítások JSON: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid settings JSON: "+err.Error())
 		return
 	}
 	saved, err := s.sync.setSettings(req)
@@ -441,10 +516,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"radioMode":    saved.RadioMode,
-		"radioIp":      saved.RadioIP,
-		"lastStatus":   s.sync.getLastStatus(),
-		"lastSyncedAt": s.sync.getLastSyncedAt(),
+		"radioMode":        saved.RadioMode,
+		"radioIp":          saved.RadioIP,
+		"language":         saved.Language,
+		"yobbradioEnabled": s.sync.isYobbRadioEnabled(),
+		"lastStatus":       s.sync.getLastStatus(),
+		"lastSyncedAt":     s.sync.getLastSyncedAt(),
 	})
 }
 
@@ -459,17 +536,41 @@ func (s *Server) handleRadioTest(w http.ResponseWriter, r *http.Request) {
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "hibás kérés: "+err.Error())
+			writeJSONError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 			return
 		}
 	}
 
+	cfg := s.sync.getSettings()
+	if cfg.RadioMode == radio.ModeYobbRadio {
+		if !s.sync.isYobbRadioEnabled() {
+			writeJSONError(w, http.StatusBadRequest, radio.ErrYobbRadioDisabled().Error())
+			return
+		}
+		target := strings.TrimSpace(req.RadioIP)
+		if target == "" {
+			target = cfg.RadioIP
+		}
+		yrClient, err := radio.NewYobbRadioClient(radio.YobbRadioConfig{BaseURL: target})
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		status, err := yrClient.Status(r.Context())
+		s.sync.setLastStatus(status)
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error":  err.Error(),
+			"status": status,
+		})
+		return
+	}
+
 	target := strings.TrimSpace(req.RadioIP)
 	if target == "" {
-		target = s.sync.getSettings().RadioIP
+		target = cfg.RadioIP
 	}
 	if target == "" {
-		writeJSONError(w, http.StatusBadRequest, "Add meg a rádió IP-címét vagy hosztnevét (pl. 192.168.1.50 vagy fusionbeat.local).")
+		writeJSONError(w, http.StatusBadRequest, "Please enter the radio IP address or hostname (e.g. 192.168.1.50 or fusionbeat.local).")
 		return
 	}
 
@@ -511,14 +612,33 @@ func (s *Server) handleRadioReadSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.sync.getSettings()
-	if cfg.RadioMode != "esp32" || s.staging == nil {
+	if cfg.RadioMode == radio.ModeYobbRadio {
+		if !s.sync.isYobbRadioEnabled() {
+			writeJSONError(w, http.StatusBadRequest, radio.ErrYobbRadioDisabled().Error())
+			return
+		}
+		target := strings.TrimSpace(req.RadioIP)
+		if target == "" {
+			target = cfg.RadioIP
+		}
+		yrClient, err := radio.NewYobbRadioClient(radio.YobbRadioConfig{BaseURL: target})
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		_, err = yrClient.PullToStaging(r.Context(), s.staging, nil)
+		writeJSONError(w, http.StatusNotImplemented, err.Error())
+		return
+	}
+
+	if cfg.RadioMode != radio.ModeFusionBeat || s.staging == nil {
 		stations, err := s.radio.ReadStations(r.Context())
 		if err != nil {
 			s.writeRadioError(w, "read stations", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"mode":     "mock",
+			"mode":     radio.ModeLocal,
 			"stations": stations,
 			"count":    len(stations),
 		})
@@ -530,7 +650,7 @@ func (s *Server) handleRadioReadSync(w http.ResponseWriter, r *http.Request) {
 		target = cfg.RadioIP
 	}
 	if target == "" {
-		writeJSONError(w, http.StatusBadRequest, "Add meg a rádió IP-címét a beolvasás előtt.")
+		writeJSONError(w, http.StatusBadRequest, "Please enter the radio IP address before reading.")
 		return
 	}
 
@@ -561,11 +681,11 @@ func (s *Server) handleRadioWriteSync(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hibás kérés: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
 	if req.Stations == nil {
-		writeJSONError(w, http.StatusBadRequest, "stations lista megadása kötelező")
+		writeJSONError(w, http.StatusBadRequest, "stations array is required")
 		return
 	}
 
@@ -578,13 +698,32 @@ func (s *Server) handleRadioWriteSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.sync.getSettings()
-	if cfg.RadioMode != "esp32" || s.staging == nil {
+	if cfg.RadioMode == radio.ModeYobbRadio {
+		if !s.sync.isYobbRadioEnabled() {
+			writeJSONError(w, http.StatusBadRequest, radio.ErrYobbRadioDisabled().Error())
+			return
+		}
+		target := strings.TrimSpace(req.RadioIP)
+		if target == "" {
+			target = cfg.RadioIP
+		}
+		yrClient, err := radio.NewYobbRadioClient(radio.YobbRadioConfig{BaseURL: target})
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		_, err = yrClient.PushFromStaging(r.Context(), req.Stations, s.staging, nil)
+		writeJSONError(w, http.StatusNotImplemented, err.Error())
+		return
+	}
+
+	if cfg.RadioMode != radio.ModeFusionBeat || s.staging == nil {
 		if err := s.radio.WriteStations(r.Context(), req.Stations); err != nil {
 			s.writeRadioError(w, "write stations", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"mode":     "mock",
+			"mode":     radio.ModeLocal,
 			"stations": req.Stations,
 			"count":    len(req.Stations),
 		})
@@ -596,7 +735,7 @@ func (s *Server) handleRadioWriteSync(w http.ResponseWriter, r *http.Request) {
 		target = cfg.RadioIP
 	}
 	if target == "" {
-		writeJSONError(w, http.StatusBadRequest, "Add meg a rádió IP-címét a feltöltés előtt.")
+		writeJSONError(w, http.StatusBadRequest, "Please enter the radio IP address before uploading.")
 		return
 	}
 
@@ -635,7 +774,7 @@ func (s *Server) handleGetSyncJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	snap, ok := s.sync.snapshot(id)
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "szinkronizálási feladat nem található")
+		writeJSONError(w, http.StatusNotFound, "sync job not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
@@ -645,7 +784,7 @@ func (s *Server) handleSyncJobEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeJSONError(w, http.StatusInternalServerError, "SSE streaming nem támogatott")
+		writeJSONError(w, http.StatusInternalServerError, "SSE streaming is not supported")
 		return
 	}
 	ch, unsub, err := s.sync.subscribe(id)

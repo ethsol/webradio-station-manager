@@ -36,7 +36,7 @@ function validateUrlField(
   value: string,
   isStream: boolean
 ): ValidationIssue[] {
-  const label = isStream ? 'A stream URL' : 'A META URL';
+  const label = isStream ? 'Stream URL' : 'META URL';
   if (value === '') {
     if (isStream) {
       return [
@@ -45,7 +45,7 @@ function validateUrlField(
           field,
           severity: 'error',
           code: 'url_required',
-          message: 'A stream URL kötelező.',
+          message: 'Stream URL is required.',
         },
       ];
     }
@@ -59,7 +59,7 @@ function validateUrlField(
         field,
         severity: 'error',
         code: 'url_too_long',
-        message: `${label} túl hosszú (${utf8ByteLength(value)} bájt, max. ${MAX_URL_BYTES} ASCII karakter).`,
+        message: `${label} is too long (${utf8ByteLength(value)} bytes, max ${MAX_URL_BYTES} ASCII characters).`,
       },
     ];
   }
@@ -74,7 +74,7 @@ function validateUrlField(
         field,
         severity: 'error',
         code: 'url_scheme',
-        message: `${label} csak http:// vagy https:// protokollal kezdődhet.`,
+        message: `${label} must start with http:// or https://.`,
       },
     ];
   }
@@ -86,7 +86,7 @@ function validateUrlField(
         field,
         severity: 'error',
         code: 'url_missing_host',
-        message: `${label} nem tartalmaz hosztnevet.`,
+        message: `${label} is missing a hostname.`,
       },
     ];
   }
@@ -99,7 +99,7 @@ function validateUrlField(
         field,
         severity: 'error',
         code: 'url_invalid_host',
-        message: `${label} érvénytelen hosztnévvel kezdődik.`,
+        message: `${label} starts with an invalid hostname.`,
       },
     ];
   }
@@ -131,7 +131,7 @@ function validateUrlField(
       field,
       severity: 'error',
       code: 'url_space',
-      message: `${label} nem tartalmazhat szóközt; használd a %20 kódolást.`,
+      message: `${label} must not contain spaces; use %20 encoding.`,
     });
   }
   if (hasNonAscii) {
@@ -140,7 +140,7 @@ function validateUrlField(
       field,
       severity: 'error',
       code: 'url_non_ascii',
-      message: `${label} kizárólag ASCII karaktereket tartalmazhat.`,
+      message: `${label} must contain only ASCII characters.`,
     });
   }
   if (hasControl) {
@@ -149,7 +149,7 @@ function validateUrlField(
       field,
       severity: 'error',
       code: 'url_control_chars',
-      message: `${label} nem tartalmazhat vezérlőkaraktert.`,
+      message: `${label} must not contain control characters.`,
     });
   }
   if (hasFragment) {
@@ -158,7 +158,7 @@ function validateUrlField(
       field,
       severity: 'error',
       code: 'url_fragment',
-      message: `${label} nem tartalmazhat '#' fragment részt.`,
+      message: `${label} must not contain a '#' fragment.`,
     });
   }
   if (hasBackslash) {
@@ -167,7 +167,7 @@ function validateUrlField(
       field,
       severity: 'error',
       code: 'url_backslash',
-      message: `${label} nem tartalmazhat '\\' karaktert.`,
+      message: `${label} must not contain a '\\' character.`,
     });
   }
   if (hasCredentials) {
@@ -176,7 +176,7 @@ function validateUrlField(
       field,
       severity: 'error',
       code: 'url_credentials',
-      message: `${label} nem tartalmazhat bejelentkezési adatokat (user:pass@).`,
+      message: `${label} must not contain credentials (user:pass@).`,
     });
   }
 
@@ -189,7 +189,7 @@ function validateUrlField(
           field,
           severity: 'error',
           code: 'url_parse',
-          message: `${label} nem érvényes URL.`,
+          message: `${label} is not a valid URL.`,
         });
       }
     } catch {
@@ -198,7 +198,7 @@ function validateUrlField(
         field,
         severity: 'error',
         code: 'url_parse',
-        message: `${label} nem érvényes URL.`,
+        message: `${label} is not a valid URL.`,
       });
     }
   }
@@ -216,7 +216,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
       field: 'name',
       severity: 'error',
       code: 'name_required',
-      message: 'Az állomás neve kötelező.',
+      message: 'Station name is required.',
     });
   } else {
     if (station.name.includes('\t') || hasControlChars(station.name)) {
@@ -225,7 +225,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
         field: 'name',
         severity: 'error',
         code: 'name_control_chars',
-        message: 'Az állomás neve nem tartalmazhat tabulátort vagy vezérlőkaraktert.',
+        message: 'Station name must not contain tabs or control characters.',
       });
     }
     const nameBytes = utf8ByteLength(station.name);
@@ -235,7 +235,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
         field: 'name',
         severity: 'error',
         code: 'name_too_long',
-        message: `Az állomás neve túl hosszú (${nameBytes} bájt, max. ${MAX_NAME_BYTES}).`,
+        message: `Station name is too long (${nameBytes} bytes, max ${MAX_NAME_BYTES}).`,
       });
     }
   }
@@ -255,7 +255,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
         field: 'genre',
         severity: 'error',
         code: 'genre_too_long',
-        message: `A műfaj kód túl hosszú (${genreBytes} bájt, max. ${MAX_GENRE_BYTES}).`,
+        message: `Genre code is too long (${genreBytes} bytes, max ${MAX_GENRE_BYTES}).`,
       });
     } else if (!valid) {
       issues.push({
@@ -263,7 +263,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
         field: 'genre',
         severity: 'error',
         code: 'genre_invalid',
-        message: `Ismeretlen EQ műfaj: "${station.genre}".`,
+        message: `Unknown EQ genre: "${station.genre}".`,
       });
     }
   }
@@ -276,7 +276,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
         field: 'metaSource',
         severity: 'error',
         code: 'meta_too_long',
-        message: `A META ID / URL túl hosszú (${utf8ByteLength(station.metaSource)} bájt, max. ${MAX_URL_BYTES}).`,
+        message: `META ID / URL is too long (${utf8ByteLength(station.metaSource)} bytes, max ${MAX_URL_BYTES}).`,
       });
     } else if (isAllAsciiDigits(station.metaSource)) {
       if (station.metaSource.length > MAX_META_ID_DIGITS) {
@@ -285,7 +285,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
           field: 'metaSource',
           severity: 'error',
           code: 'meta_id_too_long',
-          message: `A MyOnlineRadio ID legfeljebb ${MAX_META_ID_DIGITS} számjegy lehet.`,
+          message: `MyOnlineRadio ID can be at most ${MAX_META_ID_DIGITS} digits.`,
         });
       }
     } else if (
@@ -298,7 +298,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
         severity: 'error',
         code: 'meta_invalid_format',
         message:
-          'A META ID / URL csak üres, 1–9 számjegyű ID, vagy http:// / https:// URL lehet.',
+          'META ID / URL must be empty, a 1-9 digit ID, or an http:// / https:// URL.',
       });
     } else {
       issues.push(...validateUrlField(row, 'metaSource', station.metaSource, false));
@@ -317,7 +317,7 @@ export function validateStation(row: number, station: Station): ValidationIssue[
         field: 'learnedGainTenthsDb',
         severity: 'error',
         code: 'gain_out_of_range',
-        message: `A tanult jelszint (${(station.learnedGainTenthsDb / 10).toFixed(1)} dB) kívül esik a tartományon (-15.0 .. +6.0 dB).`,
+        message: `Learned gain (${(station.learnedGainTenthsDb / 10).toFixed(1)} dB) is out of range (-15.0 .. +6.0 dB).`,
       });
     }
   }
@@ -343,7 +343,7 @@ export function validateStations(stations: Station[]): ValidationIssue[] {
       field: 'row',
       severity: 'error',
       code: 'too_many_stations',
-      message: `A lista legfeljebb ${MAX_STATIONS} állomást tartalmazhat (jelenleg: ${stations.length}).`,
+      message: `Playlist can contain at most ${MAX_STATIONS} stations (current: ${stations.length}).`,
     });
   }
   const favCount = countUniqueFavorites(stations);
@@ -353,7 +353,7 @@ export function validateStations(stations: Station[]): ValidationIssue[] {
       field: 'favorite',
       severity: 'error',
       code: 'too_many_favorites',
-      message: `Legfeljebb ${MAX_FAVORITES} egyedi kedvenc állomás engedélyezett (jelenleg: ${favCount}).`,
+      message: `At most ${MAX_FAVORITES} unique favorite stations are allowed (current: ${favCount}).`,
     });
   }
   stations.forEach((station, idx) => {

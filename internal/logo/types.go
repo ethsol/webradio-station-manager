@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"fusionbeat-web-manager/internal/meta"
+	"webradio-station-manager/internal/meta"
 )
 
 const (
@@ -35,16 +35,16 @@ const (
 )
 
 var (
-	ErrInvalidOptions    = errors.New("érvénytelen logó beállítások")
-	ErrUnsupportedFormat = errors.New("nem támogatott képformátum")
-	ErrImageTooLarge     = errors.New("a kép mérete meghaladja a megengedett határt")
-	ErrDownloadFailed    = errors.New("a kép letöltése sikertelen")
-	ErrNotFound          = errors.New("nem található logó")
-	ErrInvalidURL        = errors.New("érvénytelen kép URL")
-	ErrInvalidFilename   = errors.New("érvénytelen logó fájlnév")
-	ErrJobAlreadyRunning = errors.New("már fut egy logókeresési feladat")
-	ErrJobNotFound       = errors.New("a logókeresési feladat nem található")
-	ErrInvalidJobRequest = errors.New("érvénytelen logókeresési kérés")
+	ErrInvalidOptions    = errors.New("invalid logo options")
+	ErrUnsupportedFormat = errors.New("unsupported image format")
+	ErrImageTooLarge     = errors.New("image exceeds maximum allowed size")
+	ErrDownloadFailed    = errors.New("failed to download image")
+	ErrNotFound          = errors.New("logo not found")
+	ErrInvalidURL        = errors.New("invalid image URL")
+	ErrInvalidFilename   = errors.New("invalid logo filename")
+	ErrJobAlreadyRunning = errors.New("a logo search job is already running")
+	ErrJobNotFound       = errors.New("logo search job not found")
+	ErrInvalidJobRequest = errors.New("invalid logo search job request")
 
 	hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 )
@@ -154,19 +154,19 @@ func (o Options) Normalize() Options {
 // Validate checks that options satisfy firmware constraints.
 func (o Options) Validate() error {
 	if o.Size < 16 || o.Size > MaxSourceDimension {
-		return fmt.Errorf("%w: a méret 16 és %d pixel között lehet", ErrInvalidOptions, MaxSourceDimension)
+		return fmt.Errorf("%w: size must be between 16 and %d pixels", ErrInvalidOptions, MaxSourceDimension)
 	}
 	if !o.Fit.Valid() {
-		return fmt.Errorf("%w: érvénytelen illesztési mód: %q", ErrInvalidOptions, o.Fit)
+		return fmt.Errorf("%w: invalid fit mode: %q", ErrInvalidOptions, o.Fit)
 	}
 	if !o.ColorMode.Valid() {
-		return fmt.Errorf("%w: érvénytelen színmélység: %q", ErrInvalidOptions, o.ColorMode)
+		return fmt.Errorf("%w: invalid color mode: %q", ErrInvalidOptions, o.ColorMode)
 	}
 	if o.Quality < 1 || o.Quality > 100 {
-		return fmt.Errorf("%w: a minőség 1 és 100 között lehet", ErrInvalidOptions)
+		return fmt.Errorf("%w: quality must be between 1 and 100", ErrInvalidOptions)
 	}
 	if o.Background != "" && !hexColorRe.MatchString(o.Background) {
-		return fmt.Errorf("%w: a háttérszín üres (átlátszó) vagy #RRGGBB formátumú legyen", ErrInvalidOptions)
+		return fmt.Errorf("%w: background must be empty (transparent) or #RRGGBB format", ErrInvalidOptions)
 	}
 	return nil
 }
@@ -303,10 +303,12 @@ type StationResult struct {
 	Width      int          `json:"width,omitempty"`
 	Height     int          `json:"height,omitempty"`
 	ColorMode  ColorMode    `json:"colorMode,omitempty"`
-	Candidates []Candidate  `json:"candidates,omitempty"`
-	Message    string       `json:"message,omitempty"`
-	Error      string       `json:"error,omitempty"`
-	Completed  bool         `json:"completed"`
+	Candidates    []Candidate       `json:"candidates,omitempty"`
+	Message       string            `json:"message,omitempty"`
+	MessageCode   string            `json:"messageCode,omitempty"`
+	MessageParams map[string]string `json:"messageParams,omitempty"`
+	Error         string            `json:"error,omitempty"`
+	Completed     bool              `json:"completed"`
 }
 
 // JobPhase describes the lifecycle of a logo batch job.
@@ -351,6 +353,13 @@ func (s *JobSnapshot) clone() JobSnapshot {
 		rc := r
 		if len(r.Candidates) > 0 {
 			rc.Candidates = append([]Candidate(nil), r.Candidates...)
+		}
+		if len(r.MessageParams) > 0 {
+			params := make(map[string]string, len(r.MessageParams))
+			for k, v := range r.MessageParams {
+				params[k] = v
+			}
+			rc.MessageParams = params
 		}
 		cp.Results[i] = rc
 	}

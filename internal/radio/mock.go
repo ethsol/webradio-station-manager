@@ -113,7 +113,7 @@ func (m *MockRadioClient) Status(ctx context.Context) (Status, error) {
 	}
 
 	return Status{
-		Mode:         "mock",
+		Mode:         ModeLocal,
 		Target:       m.dir,
 		Connected:    true,
 		StationCount: len(stations),

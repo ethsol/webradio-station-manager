@@ -25,7 +25,7 @@ COPY --from=web-builder /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build \
     -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" \
-    -o /out/fusionbeat-station-manager \
+    -o /out/webradio-station-manager \
     ./cmd/server
 
 # Stage 3: Minimal runtime image
@@ -35,12 +35,13 @@ RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app \
     && chown -R app:app /data/mock-radio
 
 WORKDIR /app
-COPY --from=go-builder /out/fusionbeat-station-manager /app/fusionbeat-station-manager
+COPY --from=go-builder /out/webradio-station-manager /app/webradio-station-manager
 
 ENV LISTEN_ADDR=:8080 \
     NO_BROWSER=1 \
     MOCK_RADIO_DIR=/data/mock-radio \
-    MOCK_SEED=true
+    MOCK_SEED=true \
+    ENABLE_YOBBRADIO=false
 
 USER app
 VOLUME ["/data/mock-radio"]
@@ -49,4 +50,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/api/health > /dev/null || exit 1
 
-ENTRYPOINT ["/app/fusionbeat-station-manager"]
+ENTRYPOINT ["/app/webradio-station-manager"]

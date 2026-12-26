@@ -52,7 +52,7 @@ func Process(raw []byte, opts Options) (ProcessResult, error) {
 		return ProcessResult{}, err
 	}
 	if len(raw) == 0 {
-		return ProcessResult{}, fmt.Errorf("%w: üres képfájl", ErrUnsupportedFormat)
+		return ProcessResult{}, fmt.Errorf("%w: empty image file", ErrUnsupportedFormat)
 	}
 
 	srcImg, srcFormat, err := decodeImage(raw)
@@ -62,10 +62,10 @@ func Process(raw []byte, opts Options) (ProcessResult, error) {
 	srcBounds := srcImg.Bounds()
 	srcW, srcH := srcBounds.Dx(), srcBounds.Dy()
 	if srcW <= 0 || srcH <= 0 {
-		return ProcessResult{}, fmt.Errorf("%w: érvénytelen képméret", ErrUnsupportedFormat)
+		return ProcessResult{}, fmt.Errorf("%w: invalid image dimensions", ErrUnsupportedFormat)
 	}
 	if srcW < MinSourceDimension || srcH < MinSourceDimension {
-		return ProcessResult{}, fmt.Errorf("%w: a forráskép túl kicsi (%dx%d px, minimum %dx%d px)", ErrUnsupportedFormat, srcW, srcH, MinSourceDimension, MinSourceDimension)
+		return ProcessResult{}, fmt.Errorf("%w: source image is too small (%dx%d px, minimum %dx%d px)", ErrUnsupportedFormat, srcW, srcH, MinSourceDimension, MinSourceDimension)
 	}
 
 	nrgba := toNRGBA(srcImg)
@@ -119,7 +119,7 @@ func Process(raw []byte, opts Options) (ProcessResult, error) {
 		if len(cand.Data) <= MaxLogoFileBytes {
 			cand.Adjusted = true
 			cand.Warning = fmt.Sprintf(
-				"A fájl meghaladta a 256 KiB firmware limitet (%s módban %d bájt), automatikusan %s módra tömörítve (%d bájt).",
+				"File exceeded the 256 KiB firmware limit (%s mode: %d bytes), automatically compressed to %s mode (%d bytes).",
 				opts.ColorMode, res.SizeBytes, mode, cand.SizeBytes,
 			)
 			return cand, nil
@@ -141,21 +141,21 @@ func Process(raw []byte, opts Options) (ProcessResult, error) {
 		if len(cand.Data) <= MaxLogoFileBytes {
 			cand.Adjusted = true
 			cand.Warning = fmt.Sprintf(
-				"A fájl meghaladta a 256 KiB limitet, automatikusan %dx%d / %s módra csökkentve (%d bájt).",
+				"File exceeded the 256 KiB limit, automatically reduced to %dx%d / %s mode (%d bytes).",
 				dim, dim, fb.ColorMode, cand.SizeBytes,
 			)
 			return cand, nil
 		}
 	}
 
-	return ProcessResult{}, fmt.Errorf("%w: a feldolgozott PNG (%d bájt) meghaladja a 256 KiB firmware limitet", ErrImageTooLarge, res.SizeBytes)
+	return ProcessResult{}, fmt.Errorf("%w: processed PNG (%d bytes) exceeds the 256 KiB firmware limit", ErrImageTooLarge, res.SizeBytes)
 }
 
 func validateNonBlankImage(img *image.NRGBA) error {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
-		return fmt.Errorf("%w: érvénytelen képméret", ErrUnsupportedFormat)
+		return fmt.Errorf("%w: invalid image dimensions", ErrUnsupportedFormat)
 	}
 	hasVisible := false
 	hasTransparent := false
@@ -183,10 +183,10 @@ func validateNonBlankImage(img *image.NRGBA) error {
 		}
 	}
 	if !hasVisible {
-		return fmt.Errorf("%w: üres, teljesen átlátszó kép", ErrUnsupportedFormat)
+		return fmt.Errorf("%w: blank, fully transparent image", ErrUnsupportedFormat)
 	}
 	if !hasTransparent && !hasVariation {
-		return fmt.Errorf("%w: üres, egyszínű placeholder kép", ErrUnsupportedFormat)
+		return fmt.Errorf("%w: blank, solid-color placeholder image", ErrUnsupportedFormat)
 	}
 	return nil
 }
@@ -195,33 +195,33 @@ func decodeImage(raw []byte) (image.Image, string, error) {
 	format := DetectImageFormat(raw)
 	switch format {
 	case "webp":
-		return nil, format, fmt.Errorf("%w: a WebP formátumot a Go backend közvetlenül nem dekódolja (helyi feltöltésnél a böngésző automatikusan PNG-re konvertálja)", ErrUnsupportedFormat)
+		return nil, format, fmt.Errorf("%w: WebP format is not decoded directly by the Go backend (local uploads are automatically converted to PNG by the browser)", ErrUnsupportedFormat)
 	case "svg":
-		return nil, format, fmt.Errorf("%w: SVG vektoros kép nem támogatott", ErrUnsupportedFormat)
+		return nil, format, fmt.Errorf("%w: SVG vector images are not supported", ErrUnsupportedFormat)
 	case "ico":
 		img, err := decodeICO(raw)
 		if err != nil {
-			return nil, format, fmt.Errorf("%w: hibás ICO fájl: %v", ErrUnsupportedFormat, err)
+			return nil, format, fmt.Errorf("%w: invalid ICO file: %v", ErrUnsupportedFormat, err)
 		}
 		return img, format, nil
 	case "png", "jpeg", "gif":
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 		if err != nil {
-			return nil, format, fmt.Errorf("%w: kép fejléc olvasása sikertelen: %v", ErrUnsupportedFormat, err)
+			return nil, format, fmt.Errorf("%w: failed to read image header: %v", ErrUnsupportedFormat, err)
 		}
 		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxDecodeDimension || cfg.Height > MaxDecodeDimension {
-			return nil, format, fmt.Errorf("%w: forráskép mérete (%dx%d) kívül esik a biztonságos határon (max. %dx%d)", ErrImageTooLarge, cfg.Width, cfg.Height, MaxDecodeDimension, MaxDecodeDimension)
+			return nil, format, fmt.Errorf("%w: source image dimensions (%dx%d) exceed safe bounds (max %dx%d)", ErrImageTooLarge, cfg.Width, cfg.Height, MaxDecodeDimension, MaxDecodeDimension)
 		}
 		if cfg.Width < MinSourceDimension || cfg.Height < MinSourceDimension {
-			return nil, format, fmt.Errorf("%w: a forráskép túl kicsi (%dx%d px, minimum %dx%d px)", ErrUnsupportedFormat, cfg.Width, cfg.Height, MinSourceDimension, MinSourceDimension)
+			return nil, format, fmt.Errorf("%w: source image is too small (%dx%d px, minimum %dx%d px)", ErrUnsupportedFormat, cfg.Width, cfg.Height, MinSourceDimension, MinSourceDimension)
 		}
 		img, _, err := image.Decode(bytes.NewReader(raw))
 		if err != nil {
-			return nil, format, fmt.Errorf("%w: kép dekódolás sikertelen: %v", ErrUnsupportedFormat, err)
+			return nil, format, fmt.Errorf("%w: image decoding failed: %v", ErrUnsupportedFormat, err)
 		}
 		return img, format, nil
 	default:
-		return nil, "", fmt.Errorf("%w: csak PNG, JPEG, GIF és ICO képek támogatottak", ErrUnsupportedFormat)
+		return nil, "", fmt.Errorf("%w: only PNG, JPEG, GIF, and ICO images are supported", ErrUnsupportedFormat)
 	}
 }
 
@@ -229,14 +229,14 @@ func decodeImage(raw []byte) (image.Image, string, error) {
 // uncompressed 1/4/8/24/32-bit BMP entry from an ICO container.
 func decodeICO(raw []byte) (image.Image, error) {
 	if len(raw) < 6 {
-		return nil, fmt.Errorf("túl rövid ICO fejléc")
+		return nil, fmt.Errorf("ICO header too short")
 	}
 	count := int(binary.LittleEndian.Uint16(raw[4:6]))
 	if count <= 0 || count > 64 {
-		return nil, fmt.Errorf("érvénytelen ICO bejegyzésszám: %d", count)
+		return nil, fmt.Errorf("invalid ICO entry count: %d", count)
 	}
 	if len(raw) < 6+count*16 {
-		return nil, fmt.Errorf("csonkolt ICO könyvtár")
+		return nil, fmt.Errorf("truncated ICO directory")
 	}
 
 	type icoEntry struct {
@@ -302,7 +302,7 @@ func decodeICO(raw []byte) (image.Image, error) {
 		})
 	}
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("nincs használható kép az ICO fájlban")
+		return nil, fmt.Errorf("no usable image found in ICO file")
 	}
 
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -340,7 +340,7 @@ func decodeICO(raw []byte) (image.Image, error) {
 	if lastErr != nil {
 		return nil, lastErr
 	}
-	return nil, fmt.Errorf("egyik ICO bejegyzés sem dekódolható")
+	return nil, fmt.Errorf("failed to decode any ICO entry")
 }
 
 func pngConfigBitDepth(cm color.Model) int {
@@ -359,11 +359,11 @@ func pngConfigBitDepth(cm color.Model) int {
 
 func decodeICOBMP(data []byte) (image.Image, error) {
 	if len(data) < 40 {
-		return nil, fmt.Errorf("túl rövid DIB fejléc")
+		return nil, fmt.Errorf("DIB header too short")
 	}
 	headerSize := binary.LittleEndian.Uint32(data[0:4])
 	if headerSize < 40 || int(headerSize) > len(data) {
-		return nil, fmt.Errorf("nem támogatott DIB fejléc: %d", headerSize)
+		return nil, fmt.Errorf("unsupported DIB header size: %d", headerSize)
 	}
 	w := int(int32(binary.LittleEndian.Uint32(data[4:8])))
 	rawH := int(int32(binary.LittleEndian.Uint32(data[8:12])))
@@ -376,12 +376,12 @@ func decodeICOBMP(data []byte) (image.Image, error) {
 	bpp := binary.LittleEndian.Uint16(data[14:16])
 	compression := binary.LittleEndian.Uint32(data[16:20])
 	if planes != 1 || compression != 0 || w <= 0 || h <= 0 || w > MaxDecodeDimension || h > MaxDecodeDimension {
-		return nil, fmt.Errorf("nem támogatott ICO BMP kódolás (%dx%d, %dbpp, comp=%d)", w, h, bpp, compression)
+		return nil, fmt.Errorf("unsupported ICO BMP encoding (%dx%d, %dbpp, comp=%d)", w, h, bpp, compression)
 	}
 	switch bpp {
 	case 1, 4, 8, 24, 32:
 	default:
-		return nil, fmt.Errorf("csak 1/4/8/24/32 bites ICO BMP támogatott (kapott: %d)", bpp)
+		return nil, fmt.Errorf("only 1/4/8/24/32-bit ICO BMP is supported (got: %d)", bpp)
 	}
 
 	topDown := rawH < 0
@@ -395,7 +395,7 @@ func decodeICOBMP(data []byte) (image.Image, error) {
 			paletteCount = colorsUsed
 		}
 		if paletteCount > 256 {
-			return nil, fmt.Errorf("érvénytelen ICO BMP palettaméret: %d", paletteCount)
+			return nil, fmt.Errorf("invalid ICO BMP palette size: %d", paletteCount)
 		}
 		palBytes := int(paletteCount) * 4
 		if pixOff+palBytes > len(data) {

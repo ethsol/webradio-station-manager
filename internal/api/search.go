@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"fusionbeat-web-manager/internal/meta"
+	"webradio-station-manager/internal/meta"
 )
 
 const searchRequestTimeout = 10 * time.Second
@@ -23,7 +23,7 @@ func (s *Server) handleSearchRadioBrowser(w http.ResponseWriter, r *http.Request
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed <= 0 {
-			writeJSONError(w, http.StatusBadRequest, "a limit paraméternek pozitív egész számnak kell lennie")
+			writeJSONError(w, http.StatusBadRequest, "limit parameter must be a positive integer")
 			return
 		}
 		limit = parsed
@@ -32,7 +32,7 @@ func (s *Server) handleSearchRadioBrowser(w http.ResponseWriter, r *http.Request
 	if raw := strings.TrimSpace(q.Get("hidebroken")); raw != "" {
 		parsed, err := strconv.ParseBool(raw)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "hibás hidebroken paraméter (true/false)")
+			writeJSONError(w, http.StatusBadRequest, "invalid hidebroken parameter (expected true or false)")
 			return
 		}
 		hideBroken = &parsed
@@ -66,14 +66,14 @@ func (s *Server) handleSearchMyOnlineRadio(w http.ResponseWriter, r *http.Reques
 		query = strings.TrimSpace(q.Get("name"))
 	}
 	if query == "" {
-		writeJSONError(w, http.StatusBadRequest, "a q (állomásnév) paraméter megadása kötelező")
+		writeJSONError(w, http.StatusBadRequest, "q (station name) parameter is required")
 		return
 	}
 	limit := 0
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed <= 0 {
-			writeJSONError(w, http.StatusBadRequest, "a limit paraméternek pozitív egész számnak kell lennie")
+			writeJSONError(w, http.StatusBadRequest, "limit parameter must be a positive integer")
 			return
 		}
 		limit = parsed
@@ -106,16 +106,16 @@ func (s *Server) writeSearchError(w http.ResponseWriter, action string, err erro
 	case errors.Is(err, meta.ErrInvalidSearchRequest):
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
-		writeJSONError(w, http.StatusGatewayTimeout, "a keresési kérés időtúllépéssel leállt")
+		writeJSONError(w, http.StatusGatewayTimeout, "search request timed out")
 	case errors.Is(err, meta.ErrUpstreamUnavailable):
 		s.logger.Warn("search upstream unavailable", "action", action, "error", err)
 		status := http.StatusBadGateway
-		if strings.Contains(err.Error(), "időtúllépés") {
+		if strings.Contains(strings.ToLower(err.Error()), "timed out") || strings.Contains(strings.ToLower(err.Error()), "timeout") {
 			status = http.StatusGatewayTimeout
 		}
 		writeJSONError(w, status, err.Error())
 	default:
 		s.logger.Error("search error", "action", action, "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "belső keresési hiba")
+		writeJSONError(w, http.StatusInternalServerError, "internal search error")
 	}
 }

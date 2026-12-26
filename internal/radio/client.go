@@ -3,6 +3,8 @@ package radio
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -21,7 +23,35 @@ var (
 	ErrPayloadTooLarge = errors.New("payload too large")
 	// ErrBadRequest is returned when the radio rejects invalid payload data (400).
 	ErrBadRequest = errors.New("bad request")
+	// ErrNotImplemented is returned by stubbed radio backends (e.g. YobbRadio).
+	ErrNotImplemented = errors.New("radio backend not yet implemented")
+	// ErrModeDisabled is returned when selecting a radio mode behind a disabled feature flag.
+	ErrModeDisabled = errors.New("radio mode is disabled")
+	// ErrUnknownMode is returned when an unrecognized radio mode string is supplied.
+	ErrUnknownMode = errors.New("unknown radio mode")
 )
+
+// Canonical radio mode identifiers.
+const (
+	ModeLocal      = "local"      // Legacy alias: "mock"
+	ModeFusionBeat = "fusionbeat" // Legacy alias: "esp32"
+	ModeYobbRadio  = "yobbradio"
+)
+
+// NormalizeRadioMode maps canonical and legacy radio mode names to their canonical form.
+// Empty string defaults to ModeLocal.
+func NormalizeRadioMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", ModeLocal, "mock":
+		return ModeLocal, nil
+	case ModeFusionBeat, "esp32":
+		return ModeFusionBeat, nil
+	case ModeYobbRadio:
+		return ModeYobbRadio, nil
+	default:
+		return "", fmt.Errorf("%w: %q (expected %q, %q, or %q)", ErrUnknownMode, raw, ModeLocal, ModeFusionBeat, ModeYobbRadio)
+	}
+}
 
 // Station represents a single FusionBeat V3 station entry:
 // Name, URL, Favorite (0/1), Genre, MetaSource (META ID / URL),
@@ -92,12 +122,13 @@ type Status struct {
 
 // SyncProgress reports live progress during PullToStaging or PushFromStaging.
 type SyncProgress struct {
-	Operation string `json:"operation"` // "read" or "write"
-	Step      string `json:"step"`
-	Message   string `json:"message"`
-	Current   int    `json:"current"`
-	Total     int    `json:"total"`
-	Percent   int    `json:"percent"`
+	Operation string            `json:"operation"` // "read" or "write"
+	Step      string            `json:"step"`
+	Message   string            `json:"message"`
+	Params    map[string]string `json:"params,omitempty"`
+	Current   int               `json:"current"`
+	Total     int               `json:"total"`
+	Percent   int               `json:"percent"`
 }
 
 // SyncResult summarizes a completed Read or Write synchronization with an ESP32 radio.

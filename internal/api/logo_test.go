@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"fusionbeat-web-manager/internal/logo"
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/logo"
+	"webradio-station-manager/internal/radio"
 )
 
 func makeAPITestPNG(t *testing.T, w, h int) []byte {

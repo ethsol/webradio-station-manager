@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { searchRadioBrowser } from './api';
+import { formatErrorWithLabel, useI18n } from './i18n';
 import {
   EQUALIZER_GENRES,
   type RadioBrowserStation,
@@ -36,6 +37,7 @@ export function AddStationModal({
   onAddStations,
   onOpenMyOnlineRadio,
 }: AddStationModalProps) {
+  const { lang, tr } = useI18n();
   const [tab, setTab] = useState<AddTab>('radiobrowser');
 
   // Radio Browser state
@@ -142,7 +144,15 @@ export function AddStationModal({
       setRbResults(res.stations ?? []);
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
-      setRbError(err instanceof Error ? err.message : 'Radio Browser keresés sikertelen.');
+      setRbError(
+        formatErrorWithLabel(
+          lang,
+          'Keresési hiba',
+          'Search error',
+          err,
+          'Radio Browser search failed.'
+        )
+      );
       setRbResults([]);
     } finally {
       if (abortRef.current === ctrl) {
@@ -213,22 +223,25 @@ export function AddStationModal({
       >
         <div className="modal-header">
           <div>
-            <h2 id="add-station-title">Állomás hozzáadása</h2>
+            <h2 id="add-station-title">{tr('Állomás hozzáadása', 'Add station')}</h2>
             <p className="muted small">
-              Keress a Radio Browser katalógusában, vagy add meg közvetlenül a stream URL-t.
+              {tr(
+                'Keress a Radio Browser katalógusában, vagy add meg közvetlenül a stream URL-t.',
+                'Search the Radio Browser directory or enter a stream URL manually.'
+              )}
             </p>
           </div>
           <button
             type="button"
             className="icon-btn"
             onClick={onClose}
-            aria-label="Ablak bezárása"
+            aria-label={tr('Ablak bezárása', 'Close dialog')}
           >
             ✕
           </button>
         </div>
 
-        <div className="modal-tabs" role="tablist" aria-label="Hozzáadás módja">
+        <div className="modal-tabs" role="tablist" aria-label={tr('Hozzáadás módja', 'Add method')}>
           <button
             type="button"
             role="tab"
@@ -236,7 +249,7 @@ export function AddStationModal({
             className={`tab-btn ${tab === 'radiobrowser' ? 'tab-active' : ''}`}
             onClick={() => setTab('radiobrowser')}
           >
-            Radio Browser kereső
+            {tr('Radio Browser kereső', 'Radio Browser search')}
           </button>
           <button
             type="button"
@@ -245,7 +258,7 @@ export function AddStationModal({
             className={`tab-btn ${tab === 'manual' ? 'tab-active' : ''}`}
             onClick={() => setTab('manual')}
           >
-            Manuális URL
+            {tr('Manuális URL', 'Manual URL')}
           </button>
         </div>
 
@@ -254,48 +267,51 @@ export function AddStationModal({
             <form className="search-form" onSubmit={(e) => void runSearch(e)}>
               <div className="search-grid">
                 <label className="form-field search-field-wide">
-                  <span className="field-label">Állomás neve</span>
+                  <span className="field-label">{tr('Állomás neve', 'Station name')}</span>
                   <input
                     type="search"
                     className="cell-input"
                     value={rbName}
                     onChange={(e) => setRbName(e.target.value)}
-                    placeholder="pl. Petőfi, Bartók, SomaFM, Jazz..."
+                    placeholder={tr(
+                      'pl. Petőfi, Bartók, SomaFM, Jazz...',
+                      'e.g. Petőfi, Bartók, SomaFM, Jazz...'
+                    )}
                     autoFocus
                   />
                 </label>
                 <label className="form-field">
-                  <span className="field-label">Ország / kód</span>
+                  <span className="field-label">{tr('Ország / kód', 'Country / code')}</span>
                   <input
                     type="text"
                     className="cell-input"
                     value={rbCountry}
                     onChange={(e) => setRbCountry(e.target.value)}
-                    placeholder="pl. Hungary vagy HU"
+                    placeholder={tr('pl. Hungary vagy HU', 'e.g. Hungary or HU')}
                   />
                 </label>
                 <label className="form-field">
-                  <span className="field-label">Nyelv</span>
+                  <span className="field-label">{tr('Nyelv', 'Language')}</span>
                   <input
                     type="text"
                     className="cell-input"
                     value={rbLanguage}
                     onChange={(e) => setRbLanguage(e.target.value)}
-                    placeholder="pl. hungarian, english"
+                    placeholder={tr('pl. hungarian, english', 'e.g. hungarian, english')}
                   />
                 </label>
                 <label className="form-field">
-                  <span className="field-label">Tag / műfaj</span>
+                  <span className="field-label">{tr('Tag / műfaj', 'Tag / genre')}</span>
                   <input
                     type="text"
                     className="cell-input"
                     value={rbTag}
                     onChange={(e) => setRbTag(e.target.value)}
-                    placeholder="pl. rock, jazz, classical"
+                    placeholder={tr('pl. rock, jazz, classical', 'e.g. rock, jazz, classical')}
                   />
                 </label>
                 <label className="form-field">
-                  <span className="field-label">Rendezés</span>
+                  <span className="field-label">{tr('Rendezés', 'Sort by')}</span>
                   <select
                     className="cell-input"
                     value={rbOrder}
@@ -303,14 +319,14 @@ export function AddStationModal({
                       setRbOrder(e.target.value as 'votes' | 'clickcount' | 'name' | 'bitrate')
                     }
                   >
-                    <option value="votes">Szavazatok</option>
-                    <option value="clickcount">Népszerűség</option>
-                    <option value="bitrate">Bitráta</option>
-                    <option value="name">Név (A–Z)</option>
+                    <option value="votes">{tr('Szavazatok', 'Votes')}</option>
+                    <option value="clickcount">{tr('Népszerűség', 'Clicks')}</option>
+                    <option value="bitrate">{tr('Bitráta', 'Bitrate')}</option>
+                    <option value="name">{tr('Név (A–Z)', 'Name (A-Z)')}</option>
                   </select>
                 </label>
                 <label className="form-field">
-                  <span className="field-label">Limit</span>
+                  <span className="field-label">{tr('Limit', 'Limit')}</span>
                   <input
                     type="number"
                     className="cell-input"
@@ -328,7 +344,7 @@ export function AddStationModal({
               </div>
               <div className="search-actions">
                 <button type="submit" className="btn btn-primary" disabled={rbLoading}>
-                  {rbLoading ? 'Keresés...' : 'Keresés'}
+                  {rbLoading ? tr('Keresés...', 'Searching...') : tr('Keresés', 'Search')}
                 </button>
                 <button
                   type="button"
@@ -336,10 +352,18 @@ export function AddStationModal({
                   disabled={rbSelected.size === 0}
                   onClick={handleAddSelected}
                 >
-                  Kijelöltek hozzáadása ({rbSelected.size})
+                  {tr(
+                    `Kijelöltek hozzáadása (${rbSelected.size})`,
+                    `Add selected (${rbSelected.size})`
+                  )}
                 </button>
                 <span className="muted small">
-                  {rbSearched && !rbLoading ? `${rbResults.length} találat` : 'A meglévő URL-ek duplikátumként jelölve lesznek.'}
+                  {rbSearched && !rbLoading
+                    ? tr(`${rbResults.length} találat`, `${rbResults.length} result(s)`)
+                    : tr(
+                        'A meglévő URL-ek duplikátumként jelölve lesznek.',
+                        'Existing URLs will be highlighted as duplicates.'
+                      )}
                 </span>
               </div>
             </form>
@@ -352,13 +376,20 @@ export function AddStationModal({
 
             {!rbSearched && !rbLoading && (
               <p className="empty">
-                Add meg az állomás nevét, országát, nyelvét vagy műfaját, majd kattints a „Keresés”
-                gombra.
+                {tr(
+                  'Add meg az állomás nevét, országát, nyelvét vagy műfaját, majd kattints a „Keresés” gombra.',
+                  'Enter station name, country, language, or genre, then click "Search".'
+                )}
               </p>
             )}
 
             {rbSearched && !rbLoading && !rbError && rbResults.length === 0 && (
-              <p className="empty">Nincs a szűrőknek megfelelő találat a Radio Browser adatbázisban.</p>
+              <p className="empty">
+                {tr(
+                  'Nincs a szűrőknek megfelelő találat a Radio Browser adatbázisban.',
+                  'No matching stations found in Radio Browser.'
+                )}
+              </p>
             )}
 
             {rbResults.length > 0 && (
@@ -366,11 +397,11 @@ export function AddStationModal({
                 <table className="search-table">
                   <thead>
                     <tr>
-                      <th className="col-check">Vál.</th>
-                      <th>Állomás / URL</th>
-                      <th>Formátum</th>
-                      <th>Ország / Tag-ek</th>
-                      <th className="col-search-action">Művelet</th>
+                      <th className="col-check">{tr('Vál.', 'Sel.')}</th>
+                      <th>{tr('Állomás / URL', 'Station / URL')}</th>
+                      <th>{tr('Formátum', 'Format')}</th>
+                      <th>{tr('Ország / Tag-ek', 'Country / Tags')}</th>
+                      <th className="col-search-action">{tr('Művelet', 'Action')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -391,7 +422,7 @@ export function AddStationModal({
                               checked={isChecked}
                               disabled={!item.valid}
                               onChange={() => toggleSelected(key)}
-                              aria-label={`${item.name} kijelölése`}
+                              aria-label={tr(`${item.name} kijelölése`, `Select ${item.name}`)}
                             />
                           </td>
                           <td>
@@ -416,12 +447,12 @@ export function AddStationModal({
                                   {item.name}
                                   {isDup && (
                                     <span className="meta-chip status-unverified badge-inline">
-                                      Már a listában
+                                      {tr('Már a listában', 'In list')}
                                     </span>
                                   )}
                                   {!item.valid && (
                                     <span className="meta-chip status-offline badge-inline">
-                                      Hibás URL
+                                      {tr('Hibás URL', 'Invalid URL')}
                                     </span>
                                   )}
                                 </div>
@@ -459,11 +490,17 @@ export function AddStationModal({
                               disabled={!item.valid}
                               title={
                                 isDup
-                                  ? 'Ez az URL már szerepel a listában, de újra hozzáadható'
-                                  : 'Hozzáadás a listához (Undo stackbe kerül)'
+                                  ? tr(
+                                      'Ez az URL már szerepel a listában, de újra hozzáadható',
+                                      'This URL is already in the list, but can be added again'
+                                    )
+                                  : tr(
+                                      'Hozzáadás a listához (Undo stackbe kerül)',
+                                      'Add to list (recorded in Undo stack)'
+                                    )
                               }
                             >
-                              {isDup ? '+ Újra' : '+ Hozzáad'}
+                              {isDup ? tr('+ Újra', '+ Again') : tr('+ Hozzáad', '+ Add')}
                             </button>
                           </td>
                         </tr>
@@ -478,14 +515,14 @@ export function AddStationModal({
           <form className="modal-body manual-form" onSubmit={handleManualSubmit}>
             <div className="manual-grid">
               <label className="form-field">
-                <span className="field-label">Állomás neve *</span>
+                <span className="field-label">{tr('Állomás neve *', 'Station name *')}</span>
                 <input
                   type="text"
                   className={`cell-input ${nameErr ? 'input-invalid' : ''}`}
                   value={manualName}
                   onChange={(e) => setManualName(e.target.value)}
                   onBlur={() => setManualTouched(true)}
-                  placeholder="pl. Petőfi Rádió"
+                  placeholder={tr('pl. Petőfi Rádió', 'e.g. Petőfi Rádió')}
                   maxLength={MAX_NAME_BYTES * 2}
                   autoFocus
                 />
@@ -493,7 +530,7 @@ export function AddStationModal({
               </label>
 
               <label className="form-field">
-                <span className="field-label">Stream URL *</span>
+                <span className="field-label">{tr('Stream URL *', 'Stream URL *')}</span>
                 <input
                   type="text"
                   className={`cell-input mono ${urlErr ? 'input-invalid' : ''}`}
@@ -501,25 +538,31 @@ export function AddStationModal({
                   onChange={(e) => setManualUrl(e.target.value)}
                   onBlur={() => setManualTouched(true)}
                   placeholder="https://example.org/stream.mp3"
-                  title={`http:// vagy https://, max. ${MAX_URL_BYTES} ASCII karakter`}
+                  title={tr(
+                    `http:// vagy https://, max. ${MAX_URL_BYTES} ASCII karakter`,
+                    `http:// or https://, max ${MAX_URL_BYTES} ASCII characters`
+                  )}
                 />
                 {urlErr && <span className="field-error">{urlErr}</span>}
                 {!urlErr && manualDuplicate && (
                   <span className="field-warning">
-                    Figyelem: ez a stream URL már szerepel a jelenlegi listában.
+                    {tr(
+                      'Figyelem: ez a stream URL már szerepel a jelenlegi listában.',
+                      'Warning: this stream URL is already in the current list.'
+                    )}
                   </span>
                 )}
               </label>
 
               <div className="manual-row">
                 <label className="form-field">
-                  <span className="field-label">Műfaj (EQ)</span>
+                  <span className="field-label">{tr('Műfaj (EQ)', 'Genre (EQ)')}</span>
                   <select
                     className="cell-input"
                     value={manualGenre}
                     onChange={(e) => setManualGenre(e.target.value)}
                   >
-                    <option value="">(üres)</option>
+                    <option value="">{tr('(üres)', '(empty)')}</option>
                     {EQUALIZER_GENRES.filter((g) => g !== '').map((genre) => (
                       <option key={genre} value={genre}>
                         {genre}
@@ -529,20 +572,22 @@ export function AddStationModal({
                 </label>
 
                 <label className="form-field checkbox-field">
-                  <span className="field-label">Kedvenc</span>
+                  <span className="field-label">{tr('Kedvenc', 'Favorite')}</span>
                   <span className="checkbox-inline">
                     <input
                       type="checkbox"
                       checked={manualFavorite}
                       onChange={(e) => setManualFavorite(e.target.checked)}
                     />
-                    <span>{manualFavorite ? 'Igen (1)' : 'Nem (0)'}</span>
+                    <span>{manualFavorite ? tr('Igen (1)', 'Yes (1)') : tr('Nem (0)', 'No (0)')}</span>
                   </span>
                 </label>
               </div>
 
               <div className="form-field">
-                <span className="field-label">META ID / URL (opcionális)</span>
+                <span className="field-label">
+                  {tr('META ID / URL (opcionális)', 'META ID / URL (optional)')}
+                </span>
                 <div className="meta-input-group">
                   <input
                     type="text"
@@ -550,7 +595,10 @@ export function AddStationModal({
                     value={manualMetaSource}
                     onChange={(e) => setManualMetaSource(e.target.value)}
                     onBlur={() => setManualTouched(true)}
-                    placeholder="Üres (beágyazott) / 198 / https://.../status-json.xsl"
+                    placeholder={tr(
+                      'Üres (beágyazott) / 198 / https://.../status-json.xsl',
+                      'Empty (embedded) / 198 / https://.../status-json.xsl'
+                    )}
                   />
                   <button
                     type="button"
@@ -558,29 +606,31 @@ export function AddStationModal({
                     onClick={() =>
                       onOpenMyOnlineRadio(manualName.trim(), (id) => setManualMetaSource(id))
                     }
-                    title="MyOnlineRadio ID keresése"
+                    title={tr('MyOnlineRadio ID keresése', 'Look up MyOnlineRadio ID')}
                   >
-                    ID kereső
+                    {tr('ID kereső', 'ID lookup')}
                   </button>
                 </div>
                 {metaErr && <span className="field-error">{metaErr}</span>}
                 <span className="muted small">
-                  Üres: beágyazott ICY/Ogg · 1–9 számjegy: MyOnlineRadio ID · Icecast status-json URL
-                  (max. 255 ASCII, szóközök %20-ként, # és credentials nélkül).
+                  {tr(
+                    'Üres: beágyazott ICY/Ogg · 1–9 számjegy: MyOnlineRadio ID · Icecast status-json URL (max. 255 ASCII, szóközök %20-ként, # és credentials nélkül).',
+                    'Empty: embedded ICY/Ogg · 1-9 digits: MyOnlineRadio ID · Icecast status-json URL (max 255 ASCII, spaces as %20, no # or credentials).'
+                  )}
                 </span>
               </div>
             </div>
 
             <div className="modal-footer">
               <button type="button" className="btn" onClick={onClose}>
-                Mégse
+                {tr('Mégse', 'Cancel')}
               </button>
               <button
                 type="submit"
                 className="btn btn-primary"
                 disabled={manualHasErrors}
               >
-                Hozzáadás a listához
+                {tr('Hozzáadás a listához', 'Add to list')}
               </button>
             </div>
           </form>

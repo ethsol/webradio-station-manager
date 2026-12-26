@@ -5,6 +5,13 @@ import {
   metaJobEventsUrl,
   startMetaJob,
 } from './api';
+import {
+  formatErrorWithLabel,
+  formatMetaCandidateOption,
+  translateMetaCandidateNote,
+  translateMetaResultMessage,
+  useI18n,
+} from './i18n';
 import type {
   MetaApplyChange,
   MetaCandidate,
@@ -51,39 +58,39 @@ function sourceLabel(source: MetaSourceKind): string {
   }
 }
 
-function statusLabel(status: MetaStatus | ''): string {
+function statusLabel(status: MetaStatus | '', tr: (hu: string, en: string) => string): string {
   switch (status) {
     case 'verified':
-      return 'Verified';
+      return tr('Igazolt', 'Verified');
     case 'unverified':
-      return 'Unverified';
+      return tr('Ellenőrizetlen', 'Unverified');
     case 'suspicious':
-      return 'Suspicious';
+      return tr('Gyanús', 'Suspicious');
     case 'missing':
-      return 'Missing';
+      return tr('Hiányzik', 'Missing');
     case 'offline':
-      return 'Offline';
+      return tr('Offline', 'Offline');
     default:
-      return 'Folyamatban';
+      return tr('Folyamatban', 'In progress');
   }
 }
 
-function phaseLabel(phase: MetaJobPhase): string {
+function phaseLabel(phase: MetaJobPhase, tr: (hu: string, en: string) => string): string {
   switch (phase) {
     case 'queued':
-      return 'Előkészítés';
+      return tr('Előkészítés', 'Queued');
     case 'pass1':
-      return '1. kör – első mintavétel';
+      return tr('1. kör – első mintavétel', 'Pass 1 - first sample');
     case 'waiting':
-      return 'Várakozás visszaszámlálással';
+      return tr('Várakozás visszaszámlálással', 'Waiting (countdown)');
     case 'pass2':
-      return '2. kör – összehasonlítás és fallback';
+      return tr('2. kör – összehasonlítás és fallback', 'Pass 2 - comparison & fallback');
     case 'completed':
-      return 'Kész';
+      return tr('Kész', 'Completed');
     case 'cancelled':
-      return 'Megszakítva';
+      return tr('Megszakítva', 'Cancelled');
     case 'failed':
-      return 'Hiba';
+      return tr('Hiba', 'Failed');
   }
 }
 
@@ -128,6 +135,7 @@ export function MetaManagerPanel({
   onNotice,
   onOpenMyOnlineRadio,
 }: MetaManagerPanelProps) {
+  const { lang, tr } = useI18n();
   const [mode, setMode] = useState<MetaMode>('once');
   const [timeoutSec, setTimeoutSec] = useState<number>(8);
   const [job, setJob] = useState<MetaJobSnapshot | null>(null);
@@ -202,7 +210,7 @@ export function MetaManagerPanel({
 
   const handleStart = async (targets: MetaStationInput[], scopeLabel: string) => {
     if (targets.length === 0) {
-      onNotice('warning', 'Nincs elemezhető állomás.');
+      onNotice('warning', tr('Nincs elemezhető állomás.', 'No stations to analyze.'));
       return;
     }
     setStarting(true);
@@ -217,15 +225,28 @@ export function MetaManagerPanel({
       setCandidateChoices(new Map());
       connectStream(snap.id);
       const modeText =
-        mode === 'once' ? '1 mintavétel' : mode === '3m' ? '3 perces kétkörös' : '5 perces kétkörös';
+        mode === 'once'
+          ? tr('1 mintavétel', '1 sample')
+          : mode === '3m'
+            ? tr('3 perces kétkörös', '3-min two-pass')
+            : tr('5 perces kétkörös', '5-min two-pass');
       onNotice(
         'info',
-        `META elemzés elindítva (${scopeLabel}: ${targets.length} állomás, ${modeText}).`
+        tr(
+          `META elemzés elindítva (${scopeLabel}: ${targets.length} állomás, ${modeText}).`,
+          `META analysis started (${scopeLabel}: ${targets.length} station(s), ${modeText}).`
+        )
       );
     } catch (err) {
       onNotice(
         'error',
-        err instanceof Error ? err.message : 'META elemzés indítása sikertelen.'
+        formatErrorWithLabel(
+          lang,
+          'META elemzés hiba',
+          'META analysis error',
+          err,
+          'Failed to start META analysis.'
+        )
       );
     } finally {
       setStarting(false);
@@ -238,11 +259,11 @@ export function MetaManagerPanel({
     try {
       const snap = await cancelMetaJob(job.id);
       setJob(snap);
-      onNotice('warning', 'META elemzés megszakítása kérve.');
+      onNotice('warning', tr('META elemzés megszakítása kérve.', 'META analysis cancellation requested.'));
     } catch (err) {
       onNotice(
         'error',
-        err instanceof Error ? err.message : 'Megszakítás sikertelen.'
+        formatErrorWithLabel(lang, 'Megszakítási hiba', 'Cancel error', err, 'Cancel failed.')
       );
     } finally {
       setCancelling(false);
@@ -307,7 +328,10 @@ export function MetaManagerPanel({
       }
     }
     if (changes.length === 0) {
-      onNotice('info', 'Nincs alkalmazható változás a kijelölt sorokban.');
+      onNotice(
+        'info',
+        tr('Nincs alkalmazható változás a kijelölt sorokban.', 'No applicable changes in selected rows.')
+      );
       return;
     }
     onApply(changes);
@@ -343,8 +367,10 @@ export function MetaManagerPanel({
         <div>
           <h2>META Manager</h2>
           <p className="muted">
-            Háttérben futó ICY / Ogg / Icecast / Shoutcast és Radio Browser elemző. A 3/5 perces mód
-            egyetlen közös várakozással, kétkörös batchként fut. A meglévő META ID/URL értékek védettek.
+            {tr(
+              'Háttérben futó ICY / Ogg / Icecast / Shoutcast és Radio Browser elemző. A 3/5 perces mód egyetlen közös várakozással, kétkörös batchként fut. A meglévő META ID/URL értékek védettek.',
+              'Background ICY / Ogg / Icecast / Shoutcast and Radio Browser analyzer. 3/5 minute mode runs as a single shared-wait two-pass batch. Existing META ID/URL values are protected.'
+            )}
           </p>
         </div>
         {job && (
@@ -357,8 +383,8 @@ export function MetaManagerPanel({
                   : 'pill-warn'
             }`}
           >
-            {phaseLabel(job.phase)}
-            {isRunning && sseConnected ? ' · Élő' : ''}
+            {phaseLabel(job.phase, tr)}
+            {isRunning && sseConnected ? tr(' · Élő', ' · Live') : ''}
           </span>
         )}
       </div>
@@ -367,18 +393,18 @@ export function MetaManagerPanel({
         <div className="toolbar-group">
           <select
             className="select"
-            aria-label="Elemzési mód"
+            aria-label={tr('Elemzési mód', 'Analysis mode')}
             value={mode}
             onChange={(e) => setMode(e.target.value as MetaMode)}
             disabled={isRunning || starting}
           >
-            <option value="once">1 mintavétel (gyors)</option>
-            <option value="3m">3 perces összehasonlítás (2 kör)</option>
-            <option value="5m">5 perces összehasonlítás (2 kör)</option>
+            <option value="once">{tr('1 mintavétel (gyors)', '1 sample (fast)')}</option>
+            <option value="3m">{tr('3 perces összehasonlítás (2 kör)', '3-minute compare (2-pass)')}</option>
+            <option value="5m">{tr('5 perces összehasonlítás (2 kör)', '5-minute compare (2-pass)')}</option>
           </select>
 
           <label className="meta-timeout-label">
-            <span>Timeout:</span>
+            <span>{tr('Időtúllépés:', 'Timeout:')}</span>
             <input
               type="number"
               className="cell-input meta-timeout-input"
@@ -391,7 +417,7 @@ export function MetaManagerPanel({
               }}
               disabled={isRunning || starting}
             />
-            <span>mp</span>
+            <span>{tr('mp', 's')}</span>
           </label>
         </div>
 
@@ -399,18 +425,24 @@ export function MetaManagerPanel({
           <button
             type="button"
             className="btn"
-            onClick={() => void handleStart(selectedStations, 'Kijelöltek')}
+            onClick={() => void handleStart(selectedStations, tr('Kijelöltek', 'Selected'))}
             disabled={isRunning || starting || selectedStations.length === 0}
           >
-            Kijelöltek elemzése ({selectedStations.length})
+            {tr(
+              `Kijelöltek elemzése (${selectedStations.length})`,
+              `Analyse selected stations (${selectedStations.length})`
+            )}
           </button>
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => void handleStart(allStations, 'Teljes lista')}
+            onClick={() => void handleStart(allStations, tr('Teljes lista', 'Entire playlist'))}
             disabled={isRunning || starting || allStations.length === 0}
           >
-            Teljes lista elemzése ({allStations.length})
+            {tr(
+              `Teljes lista elemzése (${allStations.length})`,
+              `Analyse entire playlist (${allStations.length})`
+            )}
           </button>
           {isRunning && (
             <button
@@ -419,7 +451,7 @@ export function MetaManagerPanel({
               onClick={() => void handleCancel()}
               disabled={cancelling}
             >
-              {cancelling ? 'Megszakítás...' : 'Megszakítás'}
+              {cancelling ? tr('Megszakítás...', 'Cancelling...') : tr('Megszakítás', 'Cancel')}
             </button>
           )}
         </div>
@@ -430,23 +462,28 @@ export function MetaManagerPanel({
           <div className="meta-progress-box">
             <div className="meta-progress-top">
               <div>
-                <strong>{phaseLabel(job.phase)}</strong>
+                <strong>{phaseLabel(job.phase, tr)}</strong>
                 <span className="muted small">
                   {' '}
-                  · Kész: {job.done} / {job.total}
+                  · {tr('Kész', 'Done')}: {job.done} / {job.total}
                   {job.mode !== 'once' &&
-                    ` (1. kör: ${job.pass1Done}/${job.total}, 2. kör: ${job.pass2Done}/${job.total})`}
+                    tr(
+                      ` (1. kör: ${job.pass1Done}/${job.total}, 2. kör: ${job.pass2Done}/${job.total})`,
+                      ` (pass 1: ${job.pass1Done}/${job.total}, pass 2: ${job.pass2Done}/${job.total})`
+                    )}
                 </span>
               </div>
               <div className="mono small meta-progress-times">
                 {job.phase === 'waiting' && (
                   <span className="meta-countdown">
-                    Várakozás: {formatDuration(job.waitSeconds)}
+                    {tr('Várakozás: ', 'Waiting: ')}
+                    {formatDuration(job.waitSeconds)}
                   </span>
                 )}
                 {isRunning && (
                   <span className="muted">
-                    Hátralévő becsült: ~{formatDuration(job.etaSeconds)}
+                    {tr('Hátralévő becsült: ~', 'Est. remaining: ~')}
+                    {formatDuration(job.etaSeconds)}
                   </span>
                 )}
                 <span>{progressPct}%</span>
@@ -467,22 +504,22 @@ export function MetaManagerPanel({
 
             <div className="meta-counts">
               <span className="meta-chip status-verified">
-                Verified: {job.counts.verified ?? 0}
+                {tr('Igazolt', 'Verified')}: {job.counts.verified ?? 0}
               </span>
               <span className="meta-chip status-unverified">
-                Unverified: {job.counts.unverified ?? 0}
+                {tr('Ellenőrizetlen', 'Unverified')}: {job.counts.unverified ?? 0}
               </span>
               <span className="meta-chip status-suspicious">
-                Suspicious: {job.counts.suspicious ?? 0}
+                {tr('Gyanús', 'Suspicious')}: {job.counts.suspicious ?? 0}
               </span>
               <span className="meta-chip status-missing">
-                Missing: {job.counts.missing ?? 0}
+                {tr('Hiányzik', 'Missing')}: {job.counts.missing ?? 0}
               </span>
               <span className="meta-chip status-offline">
                 Offline: {job.counts.offline ?? 0}
               </span>
               <span className="meta-chip status-protected">
-                Protected: {protectedCount}
+                {tr('Védett', 'Protected')}: {protectedCount}
               </span>
             </div>
           </div>
@@ -495,7 +532,7 @@ export function MetaManagerPanel({
                 onClick={handleSelectExactMatches}
                 disabled={job.results.length === 0}
               >
-                Select exact matches
+                {tr('Pontos egyezések kijelölése', 'Select exact matches')}
               </button>
               <button
                 type="button"
@@ -503,20 +540,24 @@ export function MetaManagerPanel({
                 onClick={handleClearSelection}
                 disabled={selectedKeys.size === 0}
               >
-                Clear selection
+                {tr('Kijelölés törlése', 'Clear selection')}
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={handleApply}
                 disabled={selectedKeys.size === 0}
-                title="Alkalmazza a kijelölt javaslatokat (a fő táblázat Undo/Redo stackjébe kerül)"
+                title={tr(
+                  'Alkalmazza a kijelölt javaslatokat (a fő táblázat Undo/Redo stackjébe kerül)',
+                  'Apply selected suggestions (recorded in the main table Undo/Redo stack)'
+                )}
               >
-                Apply ({selectedKeys.size})
+                {tr(`Alkalmaz (${selectedKeys.size})`, `Apply (${selectedKeys.size})`)}
               </button>
             </div>
             <span className="muted small">
-              Job: <code>{job.id}</code> · Workerek: {job.workers} · Mód: {job.mode}
+              {tr('Feladat', 'Job')}: <code>{job.id}</code> · {tr('Workerek', 'Workers')}: {job.workers} ·{' '}
+              {tr('Mód', 'Mode')}: {job.mode}
             </span>
           </div>
 
@@ -524,12 +565,12 @@ export function MetaManagerPanel({
             <table className="meta-table">
               <thead>
                 <tr>
-                  <th className="col-check">Alkalm.</th>
-                  <th>Állomás / Állapot</th>
-                  <th>Forrás</th>
-                  <th>Mért minta-cím(ek)</th>
-                  <th>Jelenlegi vs. Javasolt URL / MetaSource</th>
-                  <th>Alternatívák / Megjegyzés</th>
+                  <th className="col-check">{tr('Alkalm.', 'Apply')}</th>
+                  <th>{tr('Állomás / Állapot', 'Station / Status')}</th>
+                  <th>{tr('Forrás', 'Source')}</th>
+                  <th>{tr('Mért minta-cím(ek)', 'Sample title(s)')}</th>
+                  <th>{tr('Jelenlegi vs. Javasolt URL / MetaSource', 'Current vs. Suggested URL / MetaSource')}</th>
+                  <th>{tr('Alternatívák / Megjegyzés', 'Alternatives / Note')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -559,28 +600,39 @@ export function MetaManagerPanel({
                           checked={isChecked}
                           disabled={!applicable}
                           onChange={() => toggleResult(res)}
-                          aria-label={`${res.name} javaslat kiválasztása`}
+                          aria-label={tr(
+                            `${res.name} javaslat kiválasztása`,
+                            `Select suggestion for ${res.name}`
+                          )}
                         />
                       </td>
                       <td>
                         <div className="meta-station-name">{res.name}</div>
                         <div className="meta-badges">
                           <span className={`meta-chip status-${res.status || 'pending'}`}>
-                            {statusLabel(res.status)}
+                            {statusLabel(res.status, tr)}
                           </span>
                           {res.protected && (
-                            <span className="meta-chip status-protected">Protected</span>
+                            <span className="meta-chip status-protected">
+                              {tr('Védett', 'Protected')}
+                            </span>
                           )}
                           {matchType === 'exact' && (
-                            <span className="meta-chip match-exact">Exact</span>
+                            <span className="meta-chip match-exact">
+                              {tr('Pontos', 'Exact')}
+                            </span>
                           )}
                           {matchType === 'alternative' && (
                             <span className="meta-chip match-alt">
-                              {cand?.exactName ? 'Alternative (Exact name)' : 'Alternative'}
+                              {cand?.exactName
+                                ? tr('Alternatíva (pontos név)', 'Alternative (Exact name)')
+                                : tr('Alternatíva', 'Alternative')}
                             </span>
                           )}
                           {matchType === 'stream_only' && (
-                            <span className="meta-chip match-stream">Stream only</span>
+                            <span className="meta-chip match-stream">
+                              {tr('Csak stream', 'Stream only')}
+                            </span>
                           )}
                         </div>
                       </td>
@@ -613,7 +665,9 @@ export function MetaManagerPanel({
                         </div>
                         <div className="meta-diff-row">
                           <span className="muted">META:</span>{' '}
-                          {res.currentMetaSource || <em className="muted">(üres – beágyazott)</em>}
+                          {res.currentMetaSource || (
+                            <em className="muted">{tr('(üres – beágyazott)', '(empty - embedded)')}</em>
+                          )}
                           {hasMetaChange && (
                             <div className="meta-suggested">→ {displayMeta}</div>
                           )}
@@ -621,7 +675,7 @@ export function MetaManagerPanel({
                             res.status === 'verified' &&
                             !res.currentMetaSource && (
                               <div className="meta-ok-note">
-                                ✓ Üresen marad (beágyazott működik)
+                                {tr('✓ Üresen marad (beágyazott működik)', '✓ Stays empty (embedded works)')}
                               </div>
                             )}
                         </div>
@@ -630,6 +684,10 @@ export function MetaManagerPanel({
                         {res.candidates && res.candidates.length > 1 && (
                           <select
                             className="cell-input meta-cand-select"
+                            aria-label={tr(
+                              `${res.name} alternatíva választó`,
+                              `Select alternative for ${res.name}`
+                            )}
                             value={candidateChoices.get(key) ?? 0}
                             onChange={(e) => {
                               const nextIdx = Number(e.target.value);
@@ -642,23 +700,42 @@ export function MetaManagerPanel({
                           >
                             {res.candidates.map((c, idx) => (
                               <option key={`${key}-cand-${idx}`} value={idx}>
-                                {c.label}
-                                {c.title ? ` — ${c.title}` : ''}
+                                {formatMetaCandidateOption(lang, c)}
                               </option>
                             ))}
                           </select>
                         )}
+                        {res.candidates && res.candidates.length === 1 && (cand?.countryCode || (cand?.bitrate ?? 0) > 0) && (
+                          <div className="meta-badges" style={{ marginBottom: '0.25rem' }}>
+                            <span className="meta-chip status-unverified mono">
+                              {[
+                                cand?.countryCode?.trim().toUpperCase(),
+                                cand?.bitrate && cand.bitrate > 0 ? `${cand.bitrate}k` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          </div>
+                        )}
                         <div className="muted">
-                          {cand?.note || res.message || res.error || '—'}
+                          {(cand && translateMetaCandidateNote(lang, cand)) ||
+                            translateMetaResultMessage(lang, res) ||
+                            '—'}
                         </div>
+                        {res.error && res.status === 'offline' && (
+                          <div className="field-error mono small">{res.error}</div>
+                        )}
                         {onOpenMyOnlineRadio && !res.protected && (
                           <button
                             type="button"
                             className="btn btn-sm meta-mor-btn"
                             onClick={() => onOpenMyOnlineRadio(res.rowId, res.name)}
-                            title="MyOnlineRadio numerikus ID keresése ehhez az állomáshoz"
+                            title={tr(
+                              'MyOnlineRadio numerikus ID keresése ehhez az állomáshoz',
+                              'Look up MyOnlineRadio numeric ID for this station'
+                            )}
                           >
-                            MyOnlineRadio ID keresése
+                            {tr('MyOnlineRadio ID keresése', 'Look up MyOnlineRadio ID')}
                           </button>
                         )}
                       </td>

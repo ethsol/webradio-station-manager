@@ -59,7 +59,7 @@ func (a *Analyzer) sampleStream(ctx context.Context, rawURL, stationName string)
 	res.ContentType = sr.headers["content-type"]
 
 	if sr.statusCode < 200 || sr.statusCode >= 300 {
-		res.Error = fmt.Sprintf("váratlan stream válasz: %s", sr.statusLine)
+		res.Error = fmt.Sprintf("unexpected stream response: %s", sr.statusLine)
 		return res
 	}
 
@@ -92,8 +92,9 @@ func (a *Analyzer) sampleStream(ctx context.Context, rawURL, stationName string)
 		if title != "" {
 			res.RawTitle = title
 			res.Title = title
-			susp, note := classifyTitle(title, stationName)
+			susp, code, note := classifyTitleWithCode(title, stationName)
 			res.Suspicious = susp
+			res.SuspicionCode = code
 			res.SuspicionNote = note
 			return res
 		}
@@ -111,8 +112,9 @@ func (a *Analyzer) sampleStream(ctx context.Context, rawURL, stationName string)
 		if title != "" {
 			res.RawTitle = title
 			res.Title = title
-			susp, note := classifyTitle(title, stationName)
+			susp, code, note := classifyTitleWithCode(title, stationName)
 			res.Suspicious = susp
+			res.SuspicionCode = code
 			res.SuspicionNote = note
 			return res
 		}
@@ -139,17 +141,17 @@ func (a *Analyzer) openRawStream(ctx context.Context, rawURL string) (*streamRes
 			return nil, err
 		}
 		if visited[currentURL] {
-			return nil, fmt.Errorf("átirányítási hurok: %s", currentURL)
+			return nil, fmt.Errorf("redirect loop detected: %s", currentURL)
 		}
 		visited[currentURL] = true
 
 		parsed, err := url.Parse(currentURL)
 		if err != nil || parsed.Hostname() == "" {
-			return nil, fmt.Errorf("érvénytelen stream URL: %s", currentURL)
+			return nil, fmt.Errorf("invalid stream URL: %s", currentURL)
 		}
 		scheme := strings.ToLower(parsed.Scheme)
 		if scheme != "http" && scheme != "https" {
-			return nil, fmt.Errorf("nem támogatott protokoll: %s", parsed.Scheme)
+			return nil, fmt.Errorf("unsupported protocol: %s", parsed.Scheme)
 		}
 
 		host := parsed.Hostname()
@@ -179,7 +181,7 @@ func (a *Analyzer) openRawStream(ctx context.Context, rawURL string) (*streamRes
 			conn, err = dialer.DialContext(ctx, "tcp", addr)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("kapcsolódási hiba (%s): %w", addr, err)
+			return nil, fmt.Errorf("connection failed (%s): %w", addr, err)
 		}
 
 		deadline := a.cfg.Now().Add(a.cfg.ReadTimeout)
@@ -207,7 +209,7 @@ func (a *Analyzer) openRawStream(ctx context.Context, rawURL string) (*streamRes
 
 		if _, err := io.WriteString(conn, req.String()); err != nil {
 			_ = conn.Close()
-			return nil, fmt.Errorf("HTTP kérés küldése sikertelen: %w", err)
+			return nil, fmt.Errorf("failed to send HTTP request: %w", err)
 		}
 
 		br := bufio.NewReaderSize(conn, 16*1024)
@@ -221,14 +223,14 @@ func (a *Analyzer) openRawStream(ctx context.Context, rawURL string) (*streamRes
 			loc := strings.TrimSpace(headers["location"])
 			_ = conn.Close()
 			if loc == "" {
-				return nil, fmt.Errorf("átirányítás (%d) Location fejléc nélkül", statusCode)
+				return nil, fmt.Errorf("redirect (%d) without Location header", statusCode)
 			}
 			if hop == a.cfg.MaxRedirects {
-				return nil, fmt.Errorf("túl sok átirányítás (max. %d)", a.cfg.MaxRedirects)
+				return nil, fmt.Errorf("too many redirects (max %d)", a.cfg.MaxRedirects)
 			}
 			locURL, err := url.Parse(loc)
 			if err != nil {
-				return nil, fmt.Errorf("érvénytelen Location fejléc: %s", loc)
+				return nil, fmt.Errorf("invalid Location header: %s", loc)
 			}
 			currentURL = parsed.ResolveReference(locURL).String()
 			continue
@@ -244,7 +246,7 @@ func (a *Analyzer) openRawStream(ctx context.Context, rawURL string) (*streamRes
 		}, nil
 	}
 
-	return nil, fmt.Errorf("túl sok átirányítás (max. %d)", a.cfg.MaxRedirects)
+	return nil, fmt.Errorf("too many redirects (max %d)", a.cfg.MaxRedirects)
 }
 
 func isRedirectStatus(code int) bool {
@@ -262,12 +264,12 @@ func readRawHTTPHeaders(r *bufio.Reader) (statusLine string, statusCode int, hea
 	totalBytes := 0
 	line, err := readLineCRLF(r, 4096)
 	if err != nil {
-		return "", 0, nil, fmt.Errorf("státuszsor olvasása sikertelen: %w", err)
+		return "", 0, nil, fmt.Errorf("failed to read status line: %w", err)
 	}
 	totalBytes += len(line)
 	statusLine = strings.TrimSpace(line)
 	if statusLine == "" {
-		return "", 0, nil, errors.New("üres szerver válasz")
+		return "", 0, nil, errors.New("empty server response")
 	}
 
 	statusCode, err = parseStatusLine(statusLine)
@@ -279,11 +281,11 @@ func readRawHTTPHeaders(r *bufio.Reader) (statusLine string, statusCode int, hea
 	for i := 0; i < maxHeaderLines; i++ {
 		hLine, err := readLineCRLF(r, 8192)
 		if err != nil {
-			return statusLine, statusCode, headers, fmt.Errorf("fejlécek olvasása sikertelen: %w", err)
+			return statusLine, statusCode, headers, fmt.Errorf("failed to read response headers: %w", err)
 		}
 		totalBytes += len(hLine)
 		if totalBytes > maxHeaderBytes {
-			return statusLine, statusCode, headers, errors.New("túl nagy válaszfejléc")
+			return statusLine, statusCode, headers, errors.New("response headers too large")
 		}
 		trimmed := strings.TrimRight(hLine, "\r\n")
 		if trimmed == "" {
@@ -299,21 +301,21 @@ func readRawHTTPHeaders(r *bufio.Reader) (statusLine string, statusCode int, hea
 			headers[key] = val
 		}
 	}
-	return statusLine, statusCode, headers, errors.New("túl sok HTTP/ICY válaszfejléc")
+	return statusLine, statusCode, headers, errors.New("too many HTTP/ICY response headers")
 }
 
 func parseStatusLine(line string) (int, error) {
 	parts := strings.Fields(line)
 	if len(parts) < 2 {
-		return 0, fmt.Errorf("érvénytelen státuszsor: %q", line)
+		return 0, fmt.Errorf("invalid status line: %q", line)
 	}
 	proto := strings.ToUpper(parts[0])
 	if proto != "ICY" && !strings.HasPrefix(proto, "HTTP/1.") {
-		return 0, fmt.Errorf("nem támogatott protokoll-válasz: %q", line)
+		return 0, fmt.Errorf("unsupported protocol response: %q", line)
 	}
 	code, err := strconv.Atoi(parts[1])
 	if err != nil || code < 100 || code > 599 {
-		return 0, fmt.Errorf("érvénytelen státuszkód: %q", line)
+		return 0, fmt.Errorf("invalid status code: %q", line)
 	}
 	return code, nil
 }
@@ -324,7 +326,7 @@ func readLineCRLF(r *bufio.Reader, maxLen int) (string, error) {
 		frag, isPrefix, err := r.ReadLine()
 		buf = append(buf, frag...)
 		if len(buf) > maxLen {
-			return "", errors.New("túl hosszú fejlécsor")
+			return "", errors.New("header line too long")
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) && len(buf) > 0 {

@@ -174,6 +174,7 @@ type SampleResult struct {
 	RedirectedURL string     `json:"redirectedUrl,omitempty"`
 	StatusCode    int        `json:"statusCode,omitempty"`
 	Suspicious    bool       `json:"suspicious,omitempty"`
+	SuspicionCode string     `json:"suspicionCode,omitempty"`
 	SuspicionNote string     `json:"suspicionNote,omitempty"`
 	Error         string     `json:"error,omitempty"`
 	Timestamp     time.Time  `json:"timestamp"`
@@ -181,39 +182,45 @@ type SampleResult struct {
 
 // Candidate describes a discovered external metadata source or alternative stream.
 type Candidate struct {
-	MatchType  MatchType  `json:"matchType"`
-	SourceKind SourceKind `json:"sourceKind"`
-	Label      string     `json:"label"`
-	URL        string     `json:"url,omitempty"`
-	MetaSource string     `json:"metaSource,omitempty"`
-	Title      string     `json:"title,omitempty"`
-	ExactName  bool       `json:"exactName,omitempty"`
-	Codec      string     `json:"codec,omitempty"`
-	Bitrate    int        `json:"bitrate,omitempty"`
-	Compatible bool       `json:"compatible"`
-	Note       string     `json:"note,omitempty"`
+	MatchType   MatchType         `json:"matchType"`
+	SourceKind  SourceKind        `json:"sourceKind"`
+	Label       string            `json:"label"`
+	LabelCode   string            `json:"labelCode,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	MetaSource  string            `json:"metaSource,omitempty"`
+	Title       string            `json:"title,omitempty"`
+	ExactName   bool              `json:"exactName,omitempty"`
+	Codec       string            `json:"codec,omitempty"`
+	Bitrate     int               `json:"bitrate,omitempty"`
+	CountryCode string            `json:"countryCode,omitempty"`
+	Compatible  bool              `json:"compatible"`
+	Note        string            `json:"note,omitempty"`
+	NoteCode    string            `json:"noteCode,omitempty"`
+	NoteParams  map[string]string `json:"noteParams,omitempty"`
 }
 
 // StationResult is the full analysis result for one station.
 type StationResult struct {
-	RowID               string        `json:"rowId"`
-	Index               int           `json:"index"`
-	Name                string        `json:"name"`
-	CurrentURL          string        `json:"currentUrl"`
-	CurrentMetaSource   string        `json:"currentMetaSource"`
-	Protected           bool          `json:"protected"`
-	Status              Status        `json:"status"`
-	Source              SourceKind    `json:"source"`
-	FirstSample         *SampleResult `json:"firstSample,omitempty"`
-	SecondSample        *SampleResult `json:"secondSample,omitempty"`
-	Titles              []string      `json:"titles,omitempty"`
-	SuggestedURL        string        `json:"suggestedUrl,omitempty"`
-	SuggestedMetaSource string        `json:"suggestedMetaSource"`
-	MatchType           MatchType     `json:"matchType"`
-	Candidates          []Candidate   `json:"candidates,omitempty"`
-	Message             string        `json:"message,omitempty"`
-	Error               string        `json:"error,omitempty"`
-	Completed           bool          `json:"completed"`
+	RowID               string            `json:"rowId"`
+	Index               int               `json:"index"`
+	Name                string            `json:"name"`
+	CurrentURL          string            `json:"currentUrl"`
+	CurrentMetaSource   string            `json:"currentMetaSource"`
+	Protected           bool              `json:"protected"`
+	Status              Status            `json:"status"`
+	Source              SourceKind        `json:"source"`
+	FirstSample         *SampleResult     `json:"firstSample,omitempty"`
+	SecondSample        *SampleResult     `json:"secondSample,omitempty"`
+	Titles              []string          `json:"titles,omitempty"`
+	SuggestedURL        string            `json:"suggestedUrl,omitempty"`
+	SuggestedMetaSource string            `json:"suggestedMetaSource"`
+	MatchType           MatchType         `json:"matchType"`
+	Candidates          []Candidate       `json:"candidates,omitempty"`
+	Message             string            `json:"message,omitempty"`
+	MessageCode         string            `json:"messageCode,omitempty"`
+	MessageParams       map[string]string `json:"messageParams,omitempty"`
+	Error               string            `json:"error,omitempty"`
+	Completed           bool              `json:"completed"`
 }
 
 // JobSnapshot represents a point-in-time view of a background META analysis job.
@@ -272,7 +279,17 @@ func (s *JobSnapshot) clone() JobSnapshot {
 			rc.Titles = append([]string(nil), r.Titles...)
 		}
 		if len(r.Candidates) > 0 {
-			rc.Candidates = append([]Candidate(nil), r.Candidates...)
+			rc.Candidates = make([]Candidate, len(r.Candidates))
+			for j, cand := range r.Candidates {
+				cc := cand
+				if len(cand.NoteParams) > 0 {
+					cc.NoteParams = cloneStringMap(cand.NoteParams)
+				}
+				rc.Candidates[j] = cc
+			}
+		}
+		if len(r.MessageParams) > 0 {
+			rc.MessageParams = cloneStringMap(r.MessageParams)
 		}
 		cp.Results[i] = rc
 	}
@@ -281,4 +298,12 @@ func (s *JobSnapshot) clone() JobSnapshot {
 		cp.Counts[k] = v
 	}
 	return cp
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

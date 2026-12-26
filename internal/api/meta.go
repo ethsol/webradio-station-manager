@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"fusionbeat-web-manager/internal/meta"
+	"webradio-station-manager/internal/meta"
 )
 
 func (s *Server) handleStartMetaJob(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +18,7 @@ func (s *Server) handleStartMetaJob(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hibás META job kérés: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid META job request: "+err.Error())
 		return
 	}
 
@@ -31,7 +31,7 @@ func (s *Server) handleStartMetaJob(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 		default:
 			s.logger.Error("failed to start meta job", "error", err)
-			writeJSONError(w, http.StatusInternalServerError, "META job indítása sikertelen")
+			writeJSONError(w, http.StatusInternalServerError, "failed to start META job")
 		}
 		return
 	}
@@ -73,7 +73,7 @@ func (s *Server) handleMetaJobEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeJSONError(w, http.StatusInternalServerError, "SSE streaming nem támogatott")
+		writeJSONError(w, http.StatusInternalServerError, "SSE streaming is not supported")
 		return
 	}
 

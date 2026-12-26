@@ -8,8 +8,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"fusionbeat-web-manager/internal/playlist"
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/playlist"
+	"webradio-station-manager/internal/radio"
 )
 
 var (
@@ -150,35 +150,40 @@ func parseICYStreamTitle(block []byte) string {
 
 // classifyTitle evaluates whether a track title looks plausible or suspicious (station name, ad, incomplete).
 func classifyTitle(title, stationName string) (suspicious bool, reason string) {
+	susp, _, msg := classifyTitleWithCode(title, stationName)
+	return susp, msg
+}
+
+func classifyTitleWithCode(title, stationName string) (suspicious bool, code string, reason string) {
 	t := strings.TrimSpace(title)
 	if t == "" {
-		return false, ""
+		return false, "", ""
 	}
 	lower := strings.ToLower(t)
 	lowerStation := normalizeName(stationName)
 	lowerTitle := normalizeName(t)
 
 	if lowerStation != "" && lowerTitle == lowerStation {
-		return true, "A szöveg megegyezik az állomás nevével."
+		return true, "suspicious_matches_station", "Text matches the station name."
 	}
 	if utf8.RuneCountInString(t) < 4 {
-		return true, "Túl rövid vagy hiányos dalcím."
+		return true, "suspicious_too_short", "Track title is too short or incomplete."
 	}
 	if strings.HasPrefix(t, "-") || strings.HasSuffix(t, "-") || strings.HasSuffix(t, " -") || strings.Trim(t, "- _./\\|:") == "" {
-		return true, "Hiányos dalcím (hiányzó előadó vagy cím)."
+		return true, "suspicious_incomplete", "Incomplete track title (missing artist or title)."
 	}
 	if domainOnlyRe.MatchString(t) || urlInTextRe.MatchString(t) {
-		return true, "URL-t vagy domaint tartalmazó szöveg."
+		return true, "suspicious_url", "Text contains a URL or domain name."
 	}
 	for _, kw := range suspiciousKeywords {
 		if lower == kw || strings.Contains(lower, kw) {
-			return true, "Reklámnak, szignálnak vagy helyőrző szövegnek tűnik."
+			return true, "suspicious_ad_or_jingle", "Looks like an ad, jingle, or placeholder text."
 		}
 	}
 	if lowerStation != "" && len(lowerStation) >= 4 && strings.Contains(lowerTitle, lowerStation) && !strings.Contains(t, " - ") {
-		return true, "Csak az állomásnevet / szlogent tartalmazza."
+		return true, "suspicious_station_slogan", "Contains only the station name or slogan."
 	}
-	return false, ""
+	return false, "", ""
 }
 
 func normalizeName(s string) string {

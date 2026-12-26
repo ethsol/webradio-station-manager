@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"fusionbeat-web-manager/internal/meta"
+	"webradio-station-manager/internal/meta"
 )
 
 func TestFinderRadioBrowserByURLAndSchemeFallback(t *testing.T) {

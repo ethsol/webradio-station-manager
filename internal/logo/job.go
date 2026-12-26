@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/radio"
 )
 
 // Manager coordinates logo options persistence, RadioClient map/logo storage,
@@ -82,7 +82,7 @@ func (m *Manager) SetOptions(opts Options) (Options, error) {
 
 	if m.cfg.OptionsPath != "" {
 		if err := writeOptionsFile(m.cfg.OptionsPath, opts); err != nil {
-			return opts, fmt.Errorf("logó beállítások mentése sikertelen: %w", err)
+			return opts, fmt.Errorf("failed to save logo options: %w", err)
 		}
 	}
 	return opts, nil
@@ -162,10 +162,10 @@ type UploadResult struct {
 func (m *Manager) SaveStationLogo(ctx context.Context, stationName string, raw []byte, opts Options, sourceKind SourceKind, sourceURL string) (UploadResult, error) {
 	cleanName := NormalizeStationKey(stationName)
 	if cleanName == "" {
-		return UploadResult{}, fmt.Errorf("%w: hiányzó állomásnév", ErrInvalidJobRequest)
+		return UploadResult{}, fmt.Errorf("%w: missing station name", ErrInvalidJobRequest)
 	}
 	if len(cleanName) > MaxStationNameBytes {
-		return UploadResult{}, fmt.Errorf("%w: az állomásnév legfeljebb %d bájt lehet", ErrInvalidJobRequest, MaxStationNameBytes)
+		return UploadResult{}, fmt.Errorf("%w: station name must be at most %d bytes", ErrInvalidJobRequest, MaxStationNameBytes)
 	}
 
 	processed, err := Process(raw, opts)
@@ -231,7 +231,7 @@ func (m *Manager) FindCandidatesWithMeta(ctx context.Context, stationName, strea
 func (m *Manager) DeleteStationLogo(ctx context.Context, stationName string) (removedFile string, deletedFromDisk bool, err error) {
 	cleanName := NormalizeStationKey(stationName)
 	if cleanName == "" {
-		return "", false, fmt.Errorf("%w: hiányzó állomásnév", ErrInvalidJobRequest)
+		return "", false, fmt.Errorf("%w: missing station name", ErrInvalidJobRequest)
 	}
 
 	m.mapMu.Lock()
@@ -276,7 +276,7 @@ func (m *Manager) StartJob(req StartJobRequest) (JobSnapshot, error) {
 		return JobSnapshot{}, fmt.Errorf("%w: a scope csak 'missing' vagy 'selected' lehet", ErrInvalidJobRequest)
 	}
 	if len(req.Stations) == 0 {
-		return JobSnapshot{}, fmt.Errorf("%w: legalább egy állomás megadása szükséges", ErrInvalidJobRequest)
+		return JobSnapshot{}, fmt.Errorf("%w: at least one station is required", ErrInvalidJobRequest)
 	}
 	opts, err := m.ResolveOptions(req.Options)
 	if err != nil {
@@ -612,13 +612,14 @@ func (m *Manager) discoverTarget(ctx context.Context, t StationTarget, onlyMissi
 	cleanName := NormalizeStationKey(t.Name)
 	if cleanName == "" {
 		res.Status = ResultSkipped
-		res.Message = "Üres állomásnév – kihagyva."
+		res.MessageCode = "logo_empty_name"
+		res.Message = "Empty station name - skipped."
 		res.Completed = true
 		return res, nil, "", false
 	}
 	if len(cleanName) > MaxStationNameBytes {
 		res.Status = ResultFailed
-		res.Error = "Az állomásnév hosszabb mint 95 bájt (firmware limit)."
+		res.Error = "Station name exceeds 95 bytes (firmware limit)."
 		res.Completed = true
 		return res, nil, cleanName, false
 	}
@@ -627,7 +628,8 @@ func (m *Manager) discoverTarget(ctx context.Context, t StationTarget, onlyMissi
 		if fn, ok := existing[strings.ToLower(cleanName)]; ok {
 			res.Status = ResultSkipped
 			res.Filename = fn
-			res.Message = "Már rendelkezik logóval."
+			res.MessageCode = "logo_already_exists"
+			res.Message = "Already has a logo."
 			res.Completed = true
 			return res, nil, cleanName, false
 		}
@@ -644,11 +646,14 @@ func (m *Manager) discoverTarget(ctx context.Context, t StationTarget, onlyMissi
 	}
 	if len(cands) == 0 {
 		res.Status = ResultNotFound
-		res.Message = "Nem található logójelölt (sem Radio Browser, sem MyOnlineRadio, sem képkereső/weboldal ikon)."
+		res.MessageCode = "logo_no_candidates"
+		res.Message = "No logo candidates found (Radio Browser, MyOnlineRadio, image search, or website icons)."
 		res.Completed = true
 		return res, nil, cleanName, false
 	}
-	res.Message = fmt.Sprintf("%d jelölt vizsgálva, mentés előkészítése…", len(cands))
+	res.MessageCode = "logo_checking_candidates"
+	res.MessageParams = map[string]string{"count": fmt.Sprintf("%d", len(cands))}
+	res.Message = fmt.Sprintf("Checked %d candidate(s), preparing to save...", len(cands))
 	return res, cands, cleanName, true
 }
 
@@ -757,6 +762,14 @@ func (m *Manager) applyTargetCandidates(
 			if saved.Process.Warning != "" {
 				res.Message = saved.Process.Warning
 			} else {
+				res.MessageCode = "logo_saved"
+				res.MessageParams = map[string]string{
+					"label":    cand.Label,
+					"filename": saved.Filename,
+					"width":    fmt.Sprintf("%d", saved.Process.Width),
+					"height":   fmt.Sprintf("%d", saved.Process.Height),
+					"bytes":    fmt.Sprintf("%d", saved.Process.SizeBytes),
+				}
 				res.Message = fmt.Sprintf("%s → %s (%dx%d, %d B)", cand.Label, saved.Filename, saved.Process.Width, saved.Process.Height, saved.Process.SizeBytes)
 			}
 			res.Completed = true
@@ -798,11 +811,18 @@ func (m *Manager) applyTargetCandidates(
 		res.SourceKind = best.Source
 		switch {
 		case len(sharedNames) >= 2:
-			res.Message = fmt.Sprintf("Több állomásnál ugyanaz a fallback kép szerepelt (%s) – nem írtuk felül automatikusan, válassz kézzel a logóra kattintva.", strings.Join(sharedNames, ", "))
+			joined := strings.Join(sharedNames, ", ")
+			res.MessageCode = "logo_shared_fallback"
+			res.MessageParams = map[string]string{"names": joined}
+			res.Message = fmt.Sprintf("Multiple stations shared the same fallback image (%s) - not applied automatically; click the logo to choose manually.", joined)
 		case skippedGeneric && lastErr != nil:
-			res.Message = fmt.Sprintf("Állomásspecifikus jelölt sikertelen (%s); csak általános fallback maradt (%s) – kattints a logóra a választáshoz.", lastErr.Error(), best.Label)
+			res.MessageCode = "logo_specific_failed_generic_remains"
+			res.MessageParams = map[string]string{"error": lastErr.Error(), "label": best.Label}
+			res.Message = fmt.Sprintf("Station-specific candidate failed (%s); only generic fallback remains (%s) - click the logo to choose.", lastErr.Error(), best.Label)
 		default:
-			res.Message = fmt.Sprintf("Csak általános/gyenge fallback jelölt található (%s) – kattints a logóra a jóváhagyáshoz vagy más kép választásához.", best.Label)
+			res.MessageCode = "logo_generic_fallback"
+			res.MessageParams = map[string]string{"label": best.Label}
+			res.Message = fmt.Sprintf("Only a generic/weak fallback candidate was found (%s) - click the logo to confirm or pick another image.", best.Label)
 		}
 		if lastErr != nil {
 			res.Error = lastErr.Error()
@@ -813,10 +833,13 @@ func (m *Manager) applyTargetCandidates(
 
 	res.Status = ResultNotFound
 	if lastErr != nil {
-		res.Message = fmt.Sprintf("%d jelölt vizsgálva, egyik sem volt használható: %s", len(cands), lastErr.Error())
+		res.MessageCode = "logo_candidates_unusable"
+		res.MessageParams = map[string]string{"count": fmt.Sprintf("%d", len(cands)), "error": lastErr.Error()}
+		res.Message = fmt.Sprintf("Checked %d candidate(s), none were usable: %s", len(cands), lastErr.Error())
 		res.Error = lastErr.Error()
 	} else {
-		res.Message = "Nem sikerült használható képet letölteni."
+		res.MessageCode = "logo_download_unusable"
+		res.Message = "Failed to download a usable image."
 	}
 	res.Completed = true
 	return res
@@ -921,7 +944,7 @@ func ParseOptionsQuery(get func(string) string, base Options) (Options, error) {
 	if v := strings.TrimSpace(get("size")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return Options{}, fmt.Errorf("%w: hibás size érték", ErrInvalidOptions)
+			return Options{}, fmt.Errorf("%w: invalid size value", ErrInvalidOptions)
 		}
 		o.Size = n
 	}
@@ -934,7 +957,7 @@ func ParseOptionsQuery(get func(string) string, base Options) (Options, error) {
 	if v := strings.TrimSpace(get("quality")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return Options{}, fmt.Errorf("%w: hibás quality érték", ErrInvalidOptions)
+			return Options{}, fmt.Errorf("%w: invalid quality value", ErrInvalidOptions)
 		}
 		o.Quality = n
 	}

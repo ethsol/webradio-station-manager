@@ -109,7 +109,7 @@ func (a *Analyzer) fetchStatusBody(ctx context.Context, targetURL string) ([]byt
 		return nil, resp.StatusCode, err
 	}
 	if len(body) > a.cfg.MaxStatusBytes {
-		return nil, resp.StatusCode, fmt.Errorf("státuszoldal túl nagy (%d+ bájt)", a.cfg.MaxStatusBytes)
+		return nil, resp.StatusCode, fmt.Errorf("status page too large (%d+ bytes)", a.cfg.MaxStatusBytes)
 	}
 	return body, resp.StatusCode, nil
 }
@@ -202,22 +202,30 @@ func parseIcecastJSON(body []byte, baseURL, mount string) (Candidate, bool) {
 		return Candidate{}, false
 	}
 
-	note := "Icecast status-json.xsl (FusionBeat kompatibilis)"
+	note := "Icecast status-json.xsl (FusionBeat compatible)"
+	noteCode := "icecast_json_compatible"
+	var noteParams map[string]string
 	compatible := true
 	if len(body) > firmwareMaxStatusBytes {
-		note = fmt.Sprintf("Icecast JSON (%d KB > 24 KB firmware limit)", (len(body)+1023)/1024)
+		sizeKB := (len(body) + 1023) / 1024
+		note = fmt.Sprintf("Icecast JSON (%d KB > 24 KB firmware limit)", sizeKB)
+		noteCode = "icecast_json_too_large"
+		noteParams = map[string]string{"sizeKB": fmt.Sprintf("%d", sizeKB)}
 		compatible = false
 	}
 
 	return Candidate{
 		MatchType:  MatchExact,
 		SourceKind: SourceIcecast,
-		Label:      "Icecast JSON (pontos mount)",
+		Label:      "Icecast JSON (exact mount)",
+		LabelCode:  "icecast_json_exact",
 		MetaSource: validatedURL,
 		Title:      title,
 		Bitrate:    parseAnyInt(matched.Bitrate),
 		Compatible: compatible,
 		Note:       note,
+		NoteCode:   noteCode,
+		NoteParams: noteParams,
 	}, true
 }
 
@@ -267,10 +275,12 @@ func parseIcecastXSL(body []byte, statusURL, mount string) (Candidate, bool) {
 			MatchType:  MatchExact,
 			SourceKind: SourceIcecast,
 			Label:      "Icecast status.xsl (HTML)",
+			LabelCode:  "icecast_xsl_html",
 			MetaSource: validatedURL,
 			Title:      title,
 			Compatible: false,
-			Note:       "HTML státuszoldal találat (a firmware közvetlenül a status-json.xsl formátumot részesíti előnyben).",
+			Note:       "HTML status page match (firmware prefers status-json.xsl directly).",
+			NoteCode:   "icecast_html_note",
 		}, true
 	}
 
@@ -299,11 +309,13 @@ func parseShoutcastJSON(body []byte, statusURL string) (Candidate, bool) {
 		MatchType:  MatchExact,
 		SourceKind: SourceShoutcast,
 		Label:      "Shoutcast stats?json=1",
+		LabelCode:  "shoutcast_json",
 		MetaSource: validatedURL,
 		Title:      title,
 		Bitrate:    parseAnyInt(payload.Bitrate),
 		Compatible: false,
-		Note:       "Shoutcast JSON találat (ellenőrizd a firmware kompatibilitást).",
+		Note:       "Shoutcast JSON match (verify firmware compatibility).",
+		NoteCode:   "shoutcast_json_note",
 	}, true
 }
 
@@ -336,11 +348,13 @@ func parseShoutcast7HTML(body []byte, statusURL string) (Candidate, bool) {
 		MatchType:  MatchExact,
 		SourceKind: SourceShoutcast,
 		Label:      "Shoutcast 7.html",
+		LabelCode:  "shoutcast_7html",
 		MetaSource: validatedURL,
 		Title:      title,
 		Bitrate:    bitrate,
 		Compatible: false,
-		Note:       "Shoutcast 7.html találat (a firmware közvetlenül az Icecast status-json.xsl formátumot támogatja).",
+		Note:       "Shoutcast 7.html match (firmware supports Icecast status-json.xsl directly).",
+		NoteCode:   "shoutcast_7html_note",
 	}, true
 }
 

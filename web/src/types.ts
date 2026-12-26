@@ -2,6 +2,7 @@ export interface HealthResponse {
   status: string;
   version: string;
   radioMode: string;
+  yobbradioEnabled?: boolean;
   connected: boolean;
   uptimeSeconds: number;
   timestamp: string;
@@ -31,11 +32,29 @@ export interface RadioStatus {
   error?: string;
 }
 
-export type RadioMode = 'mock' | 'esp32';
+export type RadioMode = 'local' | 'fusionbeat' | 'yobbradio';
+
+export type Language = 'hu' | 'en';
+
+export function normalizeRadioMode(raw?: string | null): RadioMode {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'fusionbeat':
+    case 'esp32':
+      return 'fusionbeat';
+    case 'yobbradio':
+      return 'yobbradio';
+    case 'local':
+    case 'mock':
+    default:
+      return 'local';
+  }
+}
 
 export interface AppSettingsResponse {
   radioMode: RadioMode;
   radioIp: string;
+  language?: Language;
+  yobbradioEnabled?: boolean;
   lastStatus?: RadioStatus | null;
   lastSyncedAt?: string | null;
   syncJob?: SyncJobSnapshot | null;
@@ -62,6 +81,7 @@ export interface SyncJobSnapshot {
   phase: SyncJobPhase;
   step: string;
   message: string;
+  params?: Record<string, string>;
   current: number;
   total: number;
   percent: number;
@@ -199,6 +219,7 @@ export interface MetaSampleResult {
   redirectedUrl?: string;
   statusCode?: number;
   suspicious?: boolean;
+  suspicionCode?: string;
   suspicionNote?: string;
   error?: string;
   timestamp: string;
@@ -208,14 +229,18 @@ export interface MetaCandidate {
   matchType: MetaMatchType;
   sourceKind: MetaSourceKind;
   label: string;
+  labelCode?: string;
   url?: string;
   metaSource?: string;
   title?: string;
   exactName?: boolean;
   codec?: string;
   bitrate?: number;
+  countryCode?: string;
   compatible: boolean;
   note?: string;
+  noteCode?: string;
+  noteParams?: Record<string, string>;
 }
 
 export interface MetaStationResult {
@@ -235,6 +260,8 @@ export interface MetaStationResult {
   matchType: MetaMatchType;
   candidates?: MetaCandidate[];
   message?: string;
+  messageCode?: string;
+  messageParams?: Record<string, string>;
   error?: string;
   completed: boolean;
 }
@@ -466,6 +493,8 @@ export interface LogoStationResult {
   colorMode?: LogoColorMode;
   candidates?: LogoCandidate[];
   message?: string;
+  messageCode?: string;
+  messageParams?: Record<string, string>;
   error?: string;
   completed: boolean;
 }
@@ -501,12 +530,12 @@ export interface StartLogoJobRequest {
 export const LOGO_SIZE_PRESETS = [80, 96, 120, 136, 160, 200, 256] as const;
 
 export const LOGO_COLOR_MODE_LABELS: Record<LogoColorMode, string> = {
-  palette16: 'Indexelt PNG – 16 szín (4-bit)',
-  palette64: 'Indexelt PNG – 64 szín (6-bit)',
-  palette128: 'Indexelt PNG – 128 szín (7-bit)',
-  palette256: 'Indexelt PNG – 256 szín (8-bit, ajánlott)',
-  rgba32: 'Truecolor PNG – 32-bit RGBA (átlátszó)',
-  rgb24: 'Truecolor PNG – 24-bit RGB (háttérrel)',
+  palette16: 'Indexed PNG - 16 colors (4-bit)',
+  palette64: 'Indexed PNG - 64 colors (6-bit)',
+  palette128: 'Indexed PNG - 128 colors (7-bit)',
+  palette256: 'Indexed PNG - 256 colors (8-bit, recommended)',
+  rgba32: 'Truecolor PNG - 32-bit RGBA (transparent)',
+  rgb24: 'Truecolor PNG - 24-bit RGB (opaque)',
 };
 
 export const DEFAULT_LOGO_OPTIONS: LogoOptions = {

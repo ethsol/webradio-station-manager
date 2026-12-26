@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"fusionbeat-web-manager/internal/logo"
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/logo"
+	"webradio-station-manager/internal/radio"
 )
 
 const maxLogoUploadBytes = 4 * 1024 * 1024 // 4 MiB upload ceiling before conversion to <=256 KiB PNG
@@ -54,7 +54,7 @@ func (s *Server) handlePutLogoOptions(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&opts); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hibás logó beállítások JSON: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid logo options JSON: "+err.Error())
 		return
 	}
 	saved, err := s.logo.SetOptions(opts)
@@ -105,11 +105,11 @@ func (s *Server) handleLogoCandidates(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hibás kérés: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Name) == "" && strings.TrimSpace(req.URL) == "" {
-		writeJSONError(w, http.StatusBadRequest, "állomásnév vagy stream URL megadása kötelező")
+		writeJSONError(w, http.StatusBadRequest, "station name or stream URL is required")
 		return
 	}
 
@@ -132,16 +132,16 @@ func (s *Server) handleUploadLogo(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(2 << 20); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "a feltöltött kép meghaladja a megengedett 4 MiB méretet")
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "uploaded image exceeds the 4 MiB limit")
 			return
 		}
-		writeJSONError(w, http.StatusBadRequest, "hibás multipart kérés: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid multipart request: "+err.Error())
 		return
 	}
 
 	stationName := strings.TrimSpace(r.FormValue("stationName"))
 	if stationName == "" {
-		writeJSONError(w, http.StatusBadRequest, "a stationName mező megadása kötelező")
+		writeJSONError(w, http.StatusBadRequest, "stationName field is required")
 		return
 	}
 
@@ -153,18 +153,18 @@ func (s *Server) handleUploadLogo(w http.ResponseWriter, r *http.Request) {
 
 	file, _, err := r.FormFile("file")
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hiányzó 'file' mező")
+		writeJSONError(w, http.StatusBadRequest, "missing 'file' field")
 		return
 	}
 	defer file.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(file, maxLogoUploadBytes+1))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "képfájl beolvasása sikertelen")
+		writeJSONError(w, http.StatusBadRequest, "failed to read image file")
 		return
 	}
 	if len(raw) > maxLogoUploadBytes {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "a feltöltött kép meghaladja a megengedett 4 MiB méretet")
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "uploaded image exceeds the 4 MiB limit")
 		return
 	}
 
@@ -188,7 +188,7 @@ func (s *Server) handleImportLogoFromURL(w http.ResponseWriter, r *http.Request)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hibás JSON kérés: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request: "+err.Error())
 		return
 	}
 	opts, err := s.logo.ResolveOptions(req.Options)
@@ -211,10 +211,10 @@ func (s *Server) handlePreviewLogo(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(2 << 20); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "a kép meghaladja a 4 MiB méretet")
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "image exceeds the 4 MiB limit")
 			return
 		}
-		writeJSONError(w, http.StatusBadRequest, "hibás multipart kérés: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid multipart request: "+err.Error())
 		return
 	}
 
@@ -226,18 +226,18 @@ func (s *Server) handlePreviewLogo(w http.ResponseWriter, r *http.Request) {
 
 	file, _, err := r.FormFile("file")
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hiányzó 'file' mező")
+		writeJSONError(w, http.StatusBadRequest, "missing 'file' field")
 		return
 	}
 	defer file.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(file, maxLogoUploadBytes+1))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "képfájl beolvasása sikertelen")
+		writeJSONError(w, http.StatusBadRequest, "failed to read image file")
 		return
 	}
 	if len(raw) > maxLogoUploadBytes {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "a kép meghaladja a 4 MiB méretet")
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "image exceeds the 4 MiB limit")
 		return
 	}
 
@@ -266,7 +266,7 @@ func (s *Server) handlePreviewLogo(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteStationLogo(w http.ResponseWriter, r *http.Request) {
 	stationName := strings.TrimSpace(r.URL.Query().Get("name"))
 	if stationName == "" {
-		writeJSONError(w, http.StatusBadRequest, "a name paraméter megadása kötelező")
+		writeJSONError(w, http.StatusBadRequest, "name parameter is required")
 		return
 	}
 	removedFile, deletedDisk, err := s.logo.DeleteStationLogo(r.Context(), stationName)
@@ -289,7 +289,7 @@ func (s *Server) handleStartLogoJob(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "hibás logókeresési kérés: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid logo job request: "+err.Error())
 		return
 	}
 	snap, err := s.logo.StartJob(req)
@@ -330,7 +330,7 @@ func (s *Server) handleLogoJobEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeJSONError(w, http.StatusInternalServerError, "SSE streaming nem támogatott")
+		writeJSONError(w, http.StatusInternalServerError, "SSE streaming is not supported")
 		return
 	}
 
@@ -385,7 +385,7 @@ func (s *Server) parseMultipartLogoOptions(r *http.Request) (logo.Options, error
 	if raw := strings.TrimSpace(r.FormValue("options")); raw != "" {
 		var parsed logo.Options
 		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-			return logo.Options{}, fmt.Errorf("%w: hibás options JSON", logo.ErrInvalidOptions)
+			return logo.Options{}, fmt.Errorf("%w: invalid options JSON", logo.ErrInvalidOptions)
 		}
 		parsed = parsed.Normalize()
 		if err := parsed.Validate(); err != nil {
@@ -421,6 +421,6 @@ func (s *Server) writeLogoError(w http.ResponseWriter, action string, err error)
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 	default:
 		s.logger.Error("logo handler error", "action", action, "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "belső logókezelési hiba")
+		writeJSONError(w, http.StatusInternalServerError, "internal logo error")
 	}
 }

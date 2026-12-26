@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { fetchMyOnlineRadioCountries, searchMyOnlineRadio } from './api';
+import { formatErrorWithLabel, useI18n } from './i18n';
 import type { MyOnlineRadioCountry, MyOnlineRadioSearchResult } from './types';
 
 interface MyOnlineRadioModalProps {
@@ -28,6 +29,7 @@ export function MyOnlineRadioModal({
   onClose,
   onSelectId,
 }: MyOnlineRadioModalProps) {
+  const { lang, tr } = useI18n();
   const [query, setQuery] = useState(initialQuery);
   const [country, setCountry] = useState('HU');
   const [countries, setCountries] = useState<MyOnlineRadioCountry[]>(FALLBACK_COUNTRIES);
@@ -78,7 +80,7 @@ export function MyOnlineRadioModal({
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) {
-      setError('Add meg az állomás nevét vagy egy MyOnlineRadio oldal URL-t.');
+      setError('Station name or MyOnlineRadio page URL is required.');
       return;
     }
     abortRef.current?.abort();
@@ -93,7 +95,15 @@ export function MyOnlineRadioModal({
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
       setResult(null);
-      setError(err instanceof Error ? err.message : 'MyOnlineRadio keresés sikertelen.');
+      setError(
+        formatErrorWithLabel(
+          lang,
+          'Keresési hiba',
+          'Search error',
+          err,
+          'MyOnlineRadio search failed.'
+        )
+      );
     } finally {
       if (abortRef.current === ctrl) {
         setLoading(false);
@@ -122,18 +132,24 @@ export function MyOnlineRadioModal({
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="mor-modal-title">
         <div className="modal-header">
           <div>
-            <h2 id="mor-modal-title">MyOnlineRadio ID kereső</h2>
+            <h2 id="mor-modal-title">{tr('MyOnlineRadio ID kereső', 'MyOnlineRadio ID lookup')}</h2>
             <p className="muted small">
               {targetLabel
-                ? `Cél sor: ${targetLabel} — a kiválasztott 1–9 számjegyű ID az Undo stackbe kerül.`
-                : 'Numerikus MetaSource ID keresése állomásnév vagy MyOnlineRadio oldal URL alapján.'}
+                ? tr(
+                    `Cél sor: ${targetLabel} — a kiválasztott 1–9 számjegyű ID az Undo stackbe kerül.`,
+                    `Target row: ${targetLabel} — the selected 1-9 digit ID is added to the Undo stack.`
+                  )
+                : tr(
+                    'Numerikus MetaSource ID keresése állomásnév vagy MyOnlineRadio oldal URL alapján.',
+                    'Search for numeric MetaSource IDs by station name or MyOnlineRadio page URL.'
+                  )}
             </p>
           </div>
           <button
             type="button"
             className="icon-btn"
             onClick={onClose}
-            aria-label="Ablak bezárása"
+            aria-label={tr('Ablak bezárása', 'Close dialog')}
           >
             ✕
           </button>
@@ -143,18 +159,23 @@ export function MyOnlineRadioModal({
           <form className="search-form" onSubmit={(e) => void runSearch(e)}>
             <div className="mor-search-row">
               <label className="form-field search-field-wide">
-                <span className="field-label">Állomásnév vagy MyOnlineRadio URL</span>
+                <span className="field-label">
+                  {tr('Állomásnév vagy MyOnlineRadio URL', 'Station name or MyOnlineRadio URL')}
+                </span>
                 <input
                   type="search"
                   className="cell-input"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="pl. Petőfi Rádió, Bartók, https://myonlineradio.hu/retro-radio"
+                  placeholder={tr(
+                    'pl. Petőfi Rádió, Bartók, https://myonlineradio.hu/retro-radio',
+                    'e.g. Petőfi Rádió, Bartók, https://myonlineradio.hu/retro-radio'
+                  )}
                   autoFocus
                 />
               </label>
               <label className="form-field">
-                <span className="field-label">Ország</span>
+                <span className="field-label">{tr('Ország', 'Country')}</span>
                 <select
                   className="cell-input"
                   value={country}
@@ -170,7 +191,7 @@ export function MyOnlineRadioModal({
               </label>
               <div className="mor-submit-cell">
                 <button type="submit" className="btn btn-primary" disabled={loading}>
-                  {loading ? 'Keresés...' : 'Keresés'}
+                  {loading ? tr('Keresés...', 'Searching...') : tr('Keresés', 'Search')}
                 </button>
               </div>
             </div>
@@ -179,9 +200,15 @@ export function MyOnlineRadioModal({
           {selectedCountryMeta && !selectedCountryMeta.firmwareCompatible && (
             <div className="alert alert-warning small" role="note">
               <span>
-                Megjegyzés: a FusionBeat firmware jelenleg a{' '}
-                <code>myonlineradio.hu/get-radio-list-songs</code> végpontot használja, ezért a
-                másik ország domainjén talált ID-k nem biztos, hogy működnek az ESP32-n.
+                {tr(
+                  'Megjegyzés: a FusionBeat firmware jelenleg a ',
+                  'Note: FusionBeat firmware currently uses the '
+                )}
+                <code>myonlineradio.hu/get-radio-list-songs</code>
+                {tr(
+                  ' végpontot használja, ezért a másik ország domainjén talált ID-k nem biztos, hogy működnek az ESP32-n.',
+                  ' endpoint, so IDs from other country domains may not work on the ESP32.'
+                )}
               </span>
             </div>
           )}
@@ -200,14 +227,19 @@ export function MyOnlineRadioModal({
 
           {!result && !loading && !error && (
             <p className="empty">
-              Írd be az állomás nevét (ékezetek nélkül is működik, pl. „petofi”), majd kattints a
-              „Keresés” gombra.
+              {tr(
+                'Írd be az állomás nevét (ékezetek nélkül is működik, pl. „petofi”), majd kattints a „Keresés” gombra.',
+                'Enter the station name (accents are optional, e.g. "petofi") and click "Search".'
+              )}
             </p>
           )}
 
           {result && !loading && result.stations.length === 0 && !error && (
             <p className="empty">
-              Nem található numerikus ID a(z) „{result.query}” keresésre ({result.domain}).
+              {tr(
+                `Nem található numerikus ID a(z) „${result.query}” keresésre (${result.domain}).`,
+                `No numeric ID found for "${result.query}" (${result.domain}).`
+              )}
             </p>
           )}
 
@@ -217,8 +249,8 @@ export function MyOnlineRadioModal({
                 <thead>
                   <tr>
                     <th>ID</th>
-                    <th>Állomás / Aktuális dalcím</th>
-                    <th className="col-search-action">Művelet</th>
+                    <th>{tr('Állomás / Aktuális dalcím', 'Station / Current track')}</th>
+                    <th className="col-search-action">{tr('Művelet', 'Action')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -240,11 +272,16 @@ export function MyOnlineRadioModal({
                             <div className="rb-station-name">
                               {st.name || `ID ${st.id}`}
                               {st.exactMatch && (
-                                <span className="meta-chip match-exact badge-inline">Pontos</span>
+                                <span className="meta-chip match-exact badge-inline">
+                                  {tr('Pontos', 'Exact')}
+                                </span>
                               )}
                             </div>
                             {st.currentTitle && (
-                              <div className="small muted">Most szól: {st.currentTitle}</div>
+                              <div className="small muted">
+                                {tr('Most szól: ', 'Now playing: ')}
+                                {st.currentTitle}
+                              </div>
                             )}
                             {st.pageUrl && (
                               <div className="small mono muted rb-url">{st.pageUrl}</div>
@@ -263,7 +300,7 @@ export function MyOnlineRadioModal({
                                 onClose();
                               }}
                             >
-                              Használ
+                              {tr('Használ', 'Use')}
                             </button>
                           )}
                           <button
@@ -271,7 +308,9 @@ export function MyOnlineRadioModal({
                             className="btn btn-sm"
                             onClick={() => void handleCopy(st.id)}
                           >
-                            {copiedId === st.id ? 'Másolva' : 'Másol'}
+                            {copiedId === st.id
+                              ? tr('Másolva', 'Copied')
+                              : tr('Másol', 'Copy')}
                           </button>
                         </div>
                       </td>

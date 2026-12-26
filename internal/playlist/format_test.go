@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/radio"
 )
 
 func TestParseAndSerializeRoundTrip(t *testing.T) {

@@ -1,24 +1,22 @@
-# FusionBeat Web Station Manager
+# WebRadio Station Manager
 
-Platformfüggetlen, böngészőből használható Station Manager webalkalmazás és Go alapú helyi segédszerver a FusionBeat ESP32-S3 webrádióhoz.
+Platformfüggetlen, böngészőből használható Station Manager webalkalmazás és Go alapú helyi segédszerver webrádiókhoz.
 
-## Funkciók (2. Fázis – teljes ESP32-S3 bekötés)
-- `cmd/server/` – Go HTTP szerver, beágyazott (`go:embed`) SPA kiszolgálással, asztali mód (`127.0.0.1:8080`, automatikus `8081..8099` portkereséssel) és automatikus böngésző-megnyitással
+## FusionBeat projekt referencia
+Ez a projekt elsődlegesen a **FusionBeat** ESP32-S3 webrádióhoz készült, teljes kompatibilitással annak V3 playlist formátumához, HTTP protokolljához és logókezelési szabályaihoz:
+- GitHub repó: https://github.com/SimZs/FusionBeat
+- Eszköz- és protokoll-referencia: `tools/stationmanager_readme.md` a `SimZs/FusionBeat` repóban
+- Önálló belső specifikáció: [docs/architecture-and-protocol.md](docs/architecture-and-protocol.md)
+
+## Fő funkciók
+- `cmd/server/` – Go HTTP szerver, beágyazott (`go:embed`) SPA kiszolgálással, asztali móddal (`127.0.0.1:8080`, automatikus `8081..8099` portkereséssel) és automatikus böngésző-megnyitással
 - `internal/radio/`:
-  - `MockRadioClient` – helyi munkaterület (staging) gyors, flash-koptatás nélküli szerkesztéshez
-  - `Esp32RadioClient` – valós HTTP kliens a FusionBeat ESP32-S3 végpontjaihoz:
-    - szekvenciális kérések egyetlen sor/mutex mögött (max. 2 ESP32 kliens socket)
-    - `503` / átmeneti hálózati hiba újrapróbálás, tiszta timeoutok
-    - `POST /api/station-manager` (`begin` / `end`) session-kezelés 5 perces lease automatikus hosszabbítással és garantált `end` lezárással hiba esetén is
-    - `GET /api/player` állapotlekérdezés és `GET /api/station-logo?list=1` LittleFS `#storage` ellenőrzés (64 KiB biztonsági tartalék)
-    - Írás előtti validáció (max. 512 állomás, max. 96 kedvenc, max. 256 KiB payload, becsült LittleFS hely >= 64 KiB tartalékkal)
-    - Szigorú feltöltési sorrend: `begin` → árva `.png`-k törlése (`map.csv` és `plmode*.png` védett!) → új/módosult `.png`-k feltöltése → `map.csv` legutoljára → `POST /api/playlist` (V3 + 6. gain oszlop) → `end`
+  - **Helyi tesztfájl / Local test file** (`local`, legacy alias: `mock`) – `MockRadioClient` helyi munkaterület (staging) gyors, flash-koptatás nélküli szerkesztéshez
+  - **FusionBeat rádió / FusionBeat radio** (`fusionbeat`, legacy alias: `esp32`) – `Esp32RadioClient`, teljes HTTP kliens a FusionBeat ESP32-S3 végpontjaihoz (szekvenciális kérések mutex mögött, `503`/hálózati retry, `begin`/`end` 5 perces lease-zel és garantált lezárással, `map.csv` + LittleFS `#storage` 64 KiB biztonsági tartalék ellenőrzés, szigorú feltöltési sorrend)
+  - **YobbRádió** (`yobbradio`) – előkészített stub (`internal/radio/yobbradio.go`) feature flag mögött (`ENABLE_YOBBRADIO=false`, alapértelmezetten nem látható és nem választható a UI-ban)
 - `internal/api/` – REST + SSE API végpontok (beállítások perzisztálása, `POST /api/radio/test`, `POST /api/radio/read`, `POST /api/radio/write`, `/api/radio/sync/.../events`, META Manager, Radio Browser, MyOnlineRadio ID kereső, logókereső/konverter)
-- `web/` – Vite + React + TypeScript SPA:
-  - Futásidejű `Mock` / `ESP32 Rádió` módválasztó, `Radio IP` mező (perzisztált) és **Kapcsolat tesztelése** gomb
-  - Állapotkártya (lejátszási állapot, szabad LittleFS tárhely, 64 KiB tartalék figyelmeztetés, szinkronizálatlan állapot jelzése)
-  - Valós idejű SSE folyamatjelző **Beolvasás rádióból** / **Írás rádióra** műveleteknél
-- `Dockerfile` és `docker-compose.yml` – multi-stage konténerbuild (`NO_BROWSER=1` alapértelmezve)
+- **Kétnyelvű felület (HU / EN)** – fejlécbeli nyelvválasztó, perzisztálva a `localStorage`-ban és a böngészőbeállításokban. Minden backend, API, hálózati és validációs hibaüzenet és napló **mindig angolul** jelenik meg (magyar felületen is látható az eredeti angol hibaüzenet).
+- `Dockerfile` és `docker-compose.yml` – multi-stage konténerbuild (`NO_BROWSER=1`, `ENABLE_YOBBRADIO=false` alapértelmezve)
 
 ## Fejlesztői futtatás (lokálisan)
 ```bash
@@ -38,6 +36,7 @@ Asztali módban a szerver automatikusan a `127.0.0.1:8080` címen indul (foglalt
 - `--no-browser` / `NO_BROWSER=1` – ne nyissa meg automatikusan a böngészőt indításkor
 - `--data-dir` / `MOCK_RADIO_DIR` – helyi munkaterület / adatmappa (alapértelmezett: `./data/mock-radio`)
 - `MOCK_SEED` – mintaállomások létrehozása üres munkaterületen (alapértelmezett: `true`)
+- `ENABLE_YOBBRADIO` – YobbRádió előkészített mód engedélyezése (alapértelmezett: `false`)
 
 ## Önálló Windows `.exe` készítése (cross-compile)
 Linuxról vagy macOS-ről egyetlen önálló, futtatható Windows bináris (a beágyazott webes UI-val együtt):
@@ -49,19 +48,19 @@ cd web && npm ci && npm run build && cd ..
 # 2. Windows 64-bit .exe fordítása (CGO nélkül)
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
   go build -trimpath -ldflags="-s -w" \
-  -o fusionbeat-station-manager.exe ./cmd/server
+  -o webradio-station-manager.exe ./cmd/server
 ```
 
 ### Használat Windowson
-1. Másold a `fusionbeat-station-manager.exe` fájlt egy tetszőleges mappába.
+1. Másold a `webradio-station-manager.exe` fájlt egy tetszőleges mappába.
 2. Indítsd el dupla kattintással — alapértelmezetten a `127.0.0.1:8080` helyi címre köt (nem ugrik fel Windows tűzfal-ablak), és automatikusan megnyitja a böngészőt.
 3. Ha a `8080`-as port foglalt, automatikusan választ egy szabad portot `8081..8099` között.
-4. A fejlécben válts **ESP32 Rádió** módra, add meg a rádió IP-címét (pl. `192.168.1.50` vagy `fusionbeat.local`), majd kattints a **Kapcsolat tesztelése** és a **Beolvasás rádióból** gombra.
+4. A fejlécben válts **FusionBeat rádió** módra, add meg a rádió IP-címét (pl. `192.168.1.50` vagy `fusionbeat.local`), majd kattints a **Kapcsolat tesztelése** és a **Beolvasás rádióból** gombra.
 5. Szerkeszd a listát és a logókat kényelmesen helyben (nem koptatja a rádió flash memóriáját), majd az **Írás rádióra** gombbal töltsd fel a változtatásokat.
 6. Kilépéshez nyomj `Ctrl+C`-t vagy egyszerűen zárd be a konzolablakot.
 
 ## Docker futtatás
-A `Dockerfile` alapértelmezetten `LISTEN_ADDR=:8080` és `NO_BROWSER=1` beállítással fut:
+A `Dockerfile` alapértelmezetten `LISTEN_ADDR=:8080`, `NO_BROWSER=1` és `ENABLE_YOBBRADIO=false` beállítással fut:
 ```bash
 docker compose up --build
 ```

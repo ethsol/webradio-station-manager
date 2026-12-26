@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"fusionbeat-web-manager/internal/logo"
-	"fusionbeat-web-manager/internal/meta"
-	"fusionbeat-web-manager/internal/playlist"
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/logo"
+	"webradio-station-manager/internal/meta"
+	"webradio-station-manager/internal/playlist"
+	"webradio-station-manager/internal/radio"
 )
 
 const (
@@ -27,10 +27,11 @@ const (
 
 // Config configures the HTTP API and SPA server.
 type Config struct {
-	Radio         radio.RadioClient
-	Staging       *radio.MockRadioClient
-	SettingsPath  string
-	Meta          *meta.Manager
+	Radio            radio.RadioClient
+	Staging          *radio.MockRadioClient
+	SettingsPath     string
+	YobbRadioEnabled bool
+	Meta             *meta.Manager
 	Logo          *logo.Manager
 	RadioBrowser  *meta.RadioBrowserClient
 	MyOnlineRadio *meta.MyOnlineRadioClient
@@ -97,7 +98,7 @@ func NewServer(cfg Config) (*Server, error) {
 	s := &Server{
 		radio:         cfg.Radio,
 		staging:       staging,
-		sync:          newSyncCoordinator(cfg.SettingsPath),
+		sync:          newSyncCoordinator(cfg.SettingsPath, cfg.YobbRadioEnabled, cfg.Logger),
 		meta:          cfg.Meta,
 		logo:          cfg.Logo,
 		radioBrowser:  cfg.RadioBrowser,
@@ -176,12 +177,13 @@ func (s *Server) routes() {
 }
 
 type healthResponse struct {
-	Status        string  `json:"status"`
-	Version       string  `json:"version"`
-	RadioMode     string  `json:"radioMode"`
-	Connected     bool    `json:"connected"`
-	UptimeSeconds float64 `json:"uptimeSeconds"`
-	Timestamp     string  `json:"timestamp"`
+	Status           string  `json:"status"`
+	Version          string  `json:"version"`
+	RadioMode        string  `json:"radioMode"`
+	YobbRadioEnabled bool    `json:"yobbradioEnabled"`
+	Connected        bool    `json:"connected"`
+	UptimeSeconds    float64 `json:"uptimeSeconds"`
+	Timestamp        string  `json:"timestamp"`
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -200,12 +202,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, healthResponse{
-		Status:        "ok",
-		Version:       s.version,
-		RadioMode:     s.sync.getSettings().RadioMode,
-		Connected:     status.Connected,
-		UptimeSeconds: time.Since(s.startedAt).Seconds(),
-		Timestamp:     time.Now().UTC().Format(time.RFC3339),
+		Status:           "ok",
+		Version:          s.version,
+		RadioMode:        s.sync.getSettings().RadioMode,
+		YobbRadioEnabled: s.sync.isYobbRadioEnabled(),
+		Connected:        status.Connected,
+		UptimeSeconds:    time.Since(s.startedAt).Seconds(),
+		Timestamp:        time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
@@ -216,8 +219,9 @@ func (s *Server) handleRadioStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.sync.getSettings()
-	if cfg.RadioMode == "esp32" {
-		status.Mode = "esp32"
+	switch cfg.RadioMode {
+	case radio.ModeFusionBeat:
+		status.Mode = radio.ModeFusionBeat
 		status.Target = cfg.RadioIP
 		if last := s.sync.getLastStatus(); last != nil {
 			status.Connected = last.Connected
@@ -232,6 +236,13 @@ func (s *Server) handleRadioStatus(w http.ResponseWriter, r *http.Request) {
 		} else {
 			status.Connected = false
 		}
+	case radio.ModeYobbRadio:
+		status.Mode = radio.ModeYobbRadio
+		status.Target = cfg.RadioIP
+		status.Connected = false
+		status.Error = radio.ErrNotImplemented.Error()
+	default:
+		status.Mode = radio.ModeLocal
 	}
 	writeJSON(w, http.StatusOK, status)
 }
@@ -293,7 +304,7 @@ func (s *Server) handlePlaylistImport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "a fájl mérete meghaladja a megengedett 1 MiB-ot")
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "file size exceeds the 1 MiB limit")
 			return
 		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -348,29 +359,29 @@ func (s *Server) handlePlaylistMerge(w http.ResponseWriter, r *http.Request) {
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(maxMultipartMemBytes); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "hibás multipart kérés: "+err.Error())
+			writeJSONError(w, http.StatusBadRequest, "invalid multipart request: "+err.Error())
 			return
 		}
 		strategy = playlist.MergeStrategy(strings.TrimSpace(r.FormValue("strategy")))
 		if rawExisting := strings.TrimSpace(r.FormValue("existing")); rawExisting != "" {
 			if err := json.Unmarshal([]byte(rawExisting), &existing); err != nil {
-				writeJSONError(w, http.StatusBadRequest, "hibás existing JSON mező: "+err.Error())
+				writeJSONError(w, http.StatusBadRequest, "invalid existing JSON field: "+err.Error())
 				return
 			}
 		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "hiányzó 'file' mező az összefűzéshez")
+			writeJSONError(w, http.StatusBadRequest, "missing 'file' field for merge")
 			return
 		}
 		defer file.Close()
 		data, err := io.ReadAll(io.LimitReader(file, maxStationsBodyBytes+1))
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "fájl beolvasása sikertelen")
+			writeJSONError(w, http.StatusBadRequest, "failed to read file")
 			return
 		}
 		if len(data) > maxStationsBodyBytes {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "a fájl mérete meghaladja a megengedett 1 MiB-ot")
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "file size exceeds the 1 MiB limit")
 			return
 		}
 		parsed, err := playlist.Parse(string(data))
@@ -407,7 +418,7 @@ func (s *Server) handlePlaylistMerge(w http.ResponseWriter, r *http.Request) {
 		case req.Stations != nil:
 			incoming = req.Stations
 		default:
-			writeJSONError(w, http.StatusBadRequest, "content vagy stations mező megadása kötelező")
+			writeJSONError(w, http.StatusBadRequest, "content or stations field is required")
 			return
 		}
 	}
@@ -509,16 +520,16 @@ func readPlaylistContent(w http.ResponseWriter, r *http.Request) (string, error)
 	switch {
 	case strings.HasPrefix(ct, "multipart/form-data"):
 		if err := r.ParseMultipartForm(maxMultipartMemBytes); err != nil {
-			return "", fmt.Errorf("hibás multipart kérés: %w", err)
+			return "", fmt.Errorf("invalid multipart request: %w", err)
 		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
-			return "", errors.New("hiányzó 'file' mező az importáláshoz")
+			return "", errors.New("missing 'file' field for import")
 		}
 		defer file.Close()
 		data, err := io.ReadAll(io.LimitReader(file, maxStationsBodyBytes+1))
 		if err != nil {
-			return "", errors.New("fájl beolvasása sikertelen")
+			return "", errors.New("failed to read file")
 		}
 		if len(data) > maxStationsBodyBytes {
 			return "", &http.MaxBytesError{Limit: maxStationsBodyBytes}

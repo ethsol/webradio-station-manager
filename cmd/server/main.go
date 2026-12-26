@@ -18,11 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	"fusionbeat-web-manager/internal/api"
-	"fusionbeat-web-manager/internal/logo"
-	"fusionbeat-web-manager/internal/meta"
-	"fusionbeat-web-manager/internal/radio"
-	"fusionbeat-web-manager/web"
+	"webradio-station-manager/internal/api"
+	"webradio-station-manager/internal/logo"
+	"webradio-station-manager/internal/meta"
+	"webradio-station-manager/internal/radio"
+	"webradio-station-manager/web"
 )
 
 var version = "0.2.0-dev"
@@ -33,10 +33,10 @@ const (
 )
 
 func main() {
-	lanFlag := flag.Bool("lan", false, "Kötés minden hálózati interfészre (:8080) Docker/LAN eléréshez")
-	listenFlag := flag.String("listen", "", "Explicit hallgatási cím (pl. 127.0.0.1:8080 vagy :8080)")
-	noBrowserFlag := flag.Bool("no-browser", false, "Ne nyissa meg automatikusan a böngészőt indításkor")
-	dataDirFlag := flag.String("data-dir", "", "Helyi munkaterület / adatmappa")
+	lanFlag := flag.Bool("lan", false, "Bind to all network interfaces (:8080) for Docker/LAN access")
+	listenFlag := flag.String("listen", "", "Explicit listen address (e.g. 127.0.0.1:8080 or :8080)")
+	noBrowserFlag := flag.Bool("no-browser", false, "Do not open the browser automatically on startup")
+	dataDirFlag := flag.String("data-dir", "", "Local staging workspace directory")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
@@ -55,6 +55,7 @@ func main() {
 		mockDir = envOrDefault("MOCK_RADIO_DIR", "./data/mock-radio")
 	}
 	mockSeed := envBool("MOCK_SEED", true)
+	yobbRadioEnabled := radio.IsYobbRadioEnabled()
 
 	mockClient, err := radio.NewMockRadioClient(mockDir)
 	if err != nil {
@@ -90,8 +91,9 @@ func main() {
 	handler, err := api.NewServer(api.Config{
 		Radio:         mockClient,
 		Staging:       mockClient,
-		SettingsPath:  filepath.Join(dataParent, "settings.json"),
-		Logo:          logoManager,
+		SettingsPath:     filepath.Join(dataParent, "settings.json"),
+		YobbRadioEnabled: yobbRadioEnabled,
+		Logo:             logoManager,
 		MyOnlineRadio: myOnlineRadioClient,
 		StaticFS:      staticFS,
 		Version:       version,
@@ -105,7 +107,7 @@ func main() {
 
 	ln, boundAddr, err := listenWithFallback(explicitListen, *lanFlag)
 	if err != nil {
-		logger.Error("nem sikerült elindítani a HTTP szervert", "error", err)
+		logger.Error("failed to start HTTP server", "error", err)
 		os.Exit(1)
 	}
 	browserURL := displayURL(boundAddr)
@@ -131,13 +133,13 @@ func main() {
 		go func() {
 			time.Sleep(250 * time.Millisecond)
 			if err := openBrowser(browserURL); err != nil {
-				logger.Warn("böngésző automatikus megnyitása sikertelen", "url", browserURL, "error", err)
+				logger.Warn("failed to open browser automatically", "url", browserURL, "error", err)
 			}
 		}()
 	}
 
 	<-ctx.Done()
-	fmt.Println("\nSzerver leállítása...")
+	fmt.Println("\nShutting down server...")
 	handler.Close()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -152,7 +154,7 @@ func listenWithFallback(explicitAddr string, lanMode bool) (net.Listener, string
 	if explicitAddr != "" {
 		ln, err := net.Listen("tcp", explicitAddr)
 		if err != nil {
-			return nil, "", fmt.Errorf("a megadott cím (%s) nem foglalható le: %w", explicitAddr, err)
+			return nil, "", fmt.Errorf("failed to bind address (%s): %w", explicitAddr, err)
 		}
 		return ln, explicitAddr, nil
 	}
@@ -170,7 +172,7 @@ func listenWithFallback(explicitAddr string, lanMode bool) (net.Listener, string
 		}
 		lastErr = err
 	}
-	return nil, "", fmt.Errorf("nem található szabad port %d..%d között: %w", defaultPortStart, defaultPortEnd, lastErr)
+	return nil, "", fmt.Errorf("no free port found in range %d..%d: %w", defaultPortStart, defaultPortEnd, lastErr)
 }
 
 func displayURL(boundAddr string) string {
@@ -193,22 +195,22 @@ func openBrowser(url string) error {
 	case "linux":
 		return exec.Command("xdg-open", url).Start()
 	default:
-		return fmt.Errorf("nem támogatott operációs rendszer: %s", runtime.GOOS)
+		return fmt.Errorf("unsupported operating system: %s", runtime.GOOS)
 	}
 }
 
 func printStartupBanner(browserURL, boundAddr, dataDir string, lanMode bool) {
-	modeLabel := "Asztali mód (csak helyi gép – 127.0.0.1)"
+	modeLabel := "Desktop mode (local only - 127.0.0.1)"
 	if lanMode {
-		modeLabel = "Hálózati / LAN mód (" + boundAddr + ")"
+		modeLabel = "Network / LAN mode (" + boundAddr + ")"
 	}
 	fmt.Println("============================================================")
-	fmt.Printf("  FusionBeat Web Station Manager v%s\n", version)
+	fmt.Printf("  WebRadio Station Manager v%s\n", version)
 	fmt.Println("============================================================")
-	fmt.Printf("  Megnyitás böngészőben : %s\n", browserURL)
-	fmt.Printf("  Hálózati mód          : %s\n", modeLabel)
-	fmt.Printf("  Munkaterület (staging): %s\n", dataDir)
-	fmt.Println("  Kilépés               : Ctrl+C vagy ennek az ablaknak a bezárása")
+	fmt.Printf("  Open in browser : %s\n", browserURL)
+	fmt.Printf("  Network mode    : %s\n", modeLabel)
+	fmt.Printf("  Staging dir     : %s\n", dataDir)
+	fmt.Println("  Exit            : Ctrl+C or close this window")
 	fmt.Println("============================================================")
 }
 

@@ -13,11 +13,11 @@ import (
 
 var (
 	// ErrJobNotFound is returned when querying or cancelling an unknown job ID.
-	ErrJobNotFound = errors.New("META job nem található")
+	ErrJobNotFound = errors.New("META job not found")
 	// ErrJobAlreadyRunning is returned when starting a job while another job is active.
-	ErrJobAlreadyRunning = errors.New("már fut egy META elemzés")
+	ErrJobAlreadyRunning = errors.New("a META analysis job is already running")
 	// ErrInvalidJobRequest is returned for invalid mode or empty station lists.
-	ErrInvalidJobRequest = errors.New("érvénytelen META job kérés")
+	ErrInvalidJobRequest = errors.New("invalid META job request")
 )
 
 type jobEntry struct {
@@ -50,10 +50,10 @@ func NewManager(cfg Config) *Manager {
 // StartJob validates req, launches a detached background job, and returns its initial snapshot.
 func (m *Manager) StartJob(req StartJobRequest) (*JobSnapshot, error) {
 	if !req.Mode.Valid() {
-		return nil, fmt.Errorf("%w: ismeretlen mód (%q)", ErrInvalidJobRequest, req.Mode)
+		return nil, fmt.Errorf("%w: unknown mode (%q)", ErrInvalidJobRequest, req.Mode)
 	}
 	if len(req.Stations) == 0 {
-		return nil, fmt.Errorf("%w: legalább egy állomás szükséges", ErrInvalidJobRequest)
+		return nil, fmt.Errorf("%w: at least one station is required", ErrInvalidJobRequest)
 	}
 
 	m.mu.Lock()

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"fusionbeat-web-manager/internal/playlist"
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/playlist"
+	"webradio-station-manager/internal/radio"
 )
 
 func newTestServer(t *testing.T) (*Server, *radio.MockRadioClient) {
@@ -51,8 +51,11 @@ func TestHealthAndRadioStatusEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode health: %v", err)
 	}
-	if health["status"] != "ok" || health["radioMode"] != "mock" || health["version"] != "test-version" {
+	if health["status"] != "ok" || health["radioMode"] != radio.ModeLocal || health["version"] != "test-version" {
 		t.Fatalf("unexpected health response: %+v", health)
+	}
+	if health["yobbradioEnabled"] != false {
+		t.Fatalf("expected yobbradioEnabled=false by default, got %+v", health["yobbradioEnabled"])
 	}
 
 	rec = httptest.NewRecorder()
@@ -64,7 +67,7 @@ func TestHealthAndRadioStatusEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if status.Mode != "mock" || !status.Connected || status.StationCount != 3 {
+	if status.Mode != radio.ModeLocal || !status.Connected || status.StationCount != 3 {
 		t.Fatalf("unexpected radio status: %+v", status)
 	}
 }

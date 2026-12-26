@@ -1,9 +1,9 @@
 services:
-  fusionbeat-web-manager:
+  webradio-station-manager:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: fusionbeat-web-manager
+    container_name: webradio-station-manager
     restart: unless-stopped
     # Alapértelmezett bridge mód (IPv4 alapú rádió-eléréshez minden platformon működik):
     ports:
@@ -15,6 +15,7 @@ services:
       LISTEN_ADDR: ":8080"
       MOCK_RADIO_DIR: "/data/mock-radio"
       MOCK_SEED: "true"
+      ENABLE_YOBBRADIO: "false"
     volumes:
       - mock_radio_data:/data/mock-radio
 

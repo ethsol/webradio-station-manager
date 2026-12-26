@@ -153,7 +153,7 @@ func SupportedMyOnlineRadioCountries() []MyOnlineRadioCountry {
 func (c *MyOnlineRadioClient) Search(ctx context.Context, q MyOnlineRadioQuery) (MyOnlineRadioSearchResult, error) {
 	query := strings.TrimSpace(q.Query)
 	if query == "" {
-		return MyOnlineRadioSearchResult{}, fmt.Errorf("%w: az állomásnév megadása kötelező", ErrInvalidSearchRequest)
+		return MyOnlineRadioSearchResult{}, fmt.Errorf("%w: station name query is required", ErrInvalidSearchRequest)
 	}
 
 	limit := q.Limit
@@ -284,12 +284,12 @@ func (c *MyOnlineRadioClient) resolveBaseURL(country string) (baseURL string, fi
 			return dom, true, ""
 		}
 		return dom, false, fmt.Sprintf(
-			"A FusionBeat firmware jelenleg a myonlineradio.hu/get-radio-list-songs végpontot használja; a(z) %s domain ID-jai nem biztos, hogy szerepelnek benne.",
+			"FusionBeat firmware currently uses the myonlineradio.hu/get-radio-list-songs endpoint; IDs from %s may not be available there.",
 			strings.TrimPrefix(dom, "https://"),
 		)
 	}
 	return c.defaultBaseURL, true, fmt.Sprintf(
-		"Ismeretlen országkód (%s), alapértelmezett myonlineradio.hu keresés indult.",
+		"Unknown country code (%s), defaulting search to myonlineradio.hu.",
 		country,
 	)
 }
@@ -372,7 +372,7 @@ func (c *MyOnlineRadioClient) fetchSongTitles(ctx context.Context, baseURL strin
 func (c *MyOnlineRadioClient) fetchBody(ctx context.Context, endpoint, referer string, ajax bool) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: hibás MyOnlineRadio URL", ErrUpstreamUnavailable)
+		return nil, "", fmt.Errorf("%w: invalid MyOnlineRadio URL", ErrUpstreamUnavailable)
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 	req.Header.Set("Referer", referer)
@@ -388,20 +388,20 @@ func (c *MyOnlineRadioClient) fetchBody(ctx context.Context, endpoint, referer s
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, "", fmt.Errorf("%w: időtúllépés a MyOnlineRadio lekérdezése közben", ErrUpstreamUnavailable)
+			return nil, "", fmt.Errorf("%w: timed out querying MyOnlineRadio", ErrUpstreamUnavailable)
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return nil, "", ctx.Err()
 		}
-		return nil, "", fmt.Errorf("%w: a MyOnlineRadio nem érhető el (%v)", ErrUpstreamUnavailable, err)
+		return nil, "", fmt.Errorf("%w: MyOnlineRadio unreachable (%v)", ErrUpstreamUnavailable, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return nil, "", fmt.Errorf("%w: a MyOnlineRadio visszautasította a kérést (HTTP %d – védelem vagy túl sok kérés); az ID-t a böngészőből kézzel is megadhatod", ErrUpstreamUnavailable, resp.StatusCode)
+		return nil, "", fmt.Errorf("%w: MyOnlineRadio rejected request (HTTP %d - protection or rate limit); you can also enter the ID manually from a browser", ErrUpstreamUnavailable, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("%w: MyOnlineRadio HTTP %d válasz", ErrUpstreamUnavailable, resp.StatusCode)
+		return nil, "", fmt.Errorf("%w: MyOnlineRadio HTTP %d response", ErrUpstreamUnavailable, resp.StatusCode)
 	}
 
 	limit := int64(maxMyOnlineRadioBytes)
@@ -410,7 +410,7 @@ func (c *MyOnlineRadioClient) fetchBody(ctx context.Context, endpoint, referer s
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: MyOnlineRadio válasz olvasása sikertelen", ErrUpstreamUnavailable)
+		return nil, "", fmt.Errorf("%w: failed to read MyOnlineRadio response", ErrUpstreamUnavailable)
 	}
 	return body, resp.Header.Get("Content-Type"), nil
 }

@@ -21,10 +21,10 @@ const (
 
 // ErrUpstreamUnavailable indicates that an external directory service could not be reached
 // or returned an unusable HTTP response.
-var ErrUpstreamUnavailable = errors.New("külső keresőszolgáltatás jelenleg nem érhető el")
+var ErrUpstreamUnavailable = errors.New("external search service is currently unavailable")
 
 // ErrInvalidSearchRequest indicates invalid search parameters supplied by the caller.
-var ErrInvalidSearchRequest = errors.New("érvénytelen keresési paraméterek")
+var ErrInvalidSearchRequest = errors.New("invalid search parameters")
 
 type rbStation struct {
 	StationUUID string `json:"stationuuid"`
@@ -182,7 +182,7 @@ func (c *RadioBrowserClient) Search(ctx context.Context, q RadioBrowserSearchQue
 		issue := ""
 		if !valid {
 			normalizedURL = strings.ReplaceAll(chosen, " ", "%20")
-			issue = "A stream URL nem felel meg a FusionBeat V3 szabályoknak."
+			issue = "Stream URL does not satisfy FusionBeat V3 rules."
 		}
 
 		dedupeKey := normalizeURLCompare(normalizedURL)
@@ -230,7 +230,7 @@ func (c *RadioBrowserClient) Search(ctx context.Context, q RadioBrowserSearchQue
 func (c *RadioBrowserClient) fetchStations(ctx context.Context, endpoint string) ([]rbStation, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: hibás kérés", ErrUpstreamUnavailable)
+		return nil, fmt.Errorf("%w: invalid request", ErrUpstreamUnavailable)
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 	req.Header.Set("Accept", "application/json")
@@ -238,7 +238,7 @@ func (c *RadioBrowserClient) fetchStations(ctx context.Context, endpoint string)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%w: időtúllépés a Radio Browser lekérdezése közben", ErrUpstreamUnavailable)
+			return nil, fmt.Errorf("%w: timed out querying Radio Browser", ErrUpstreamUnavailable)
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return nil, ctx.Err()
@@ -248,16 +248,16 @@ func (c *RadioBrowserClient) fetchStations(ctx context.Context, endpoint string)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: Radio Browser HTTP %d válasz", ErrUpstreamUnavailable, resp.StatusCode)
+		return nil, fmt.Errorf("%w: Radio Browser HTTP %d response", ErrUpstreamUnavailable, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRadioBrowserSearchBytes))
 	if err != nil {
-		return nil, fmt.Errorf("%w: Radio Browser válasz olvasása sikertelen", ErrUpstreamUnavailable)
+		return nil, fmt.Errorf("%w: failed to read Radio Browser response", ErrUpstreamUnavailable)
 	}
 
 	var items []rbStation
 	if err := json.Unmarshal(body, &items); err != nil {
-		return nil, fmt.Errorf("%w: hibás Radio Browser JSON válasz", ErrUpstreamUnavailable)
+		return nil, fmt.Errorf("%w: invalid Radio Browser JSON response", ErrUpstreamUnavailable)
 	}
 	return items, nil
 }
@@ -381,31 +381,39 @@ func (a *Analyzer) lookupRadioBrowser(ctx context.Context, stationName, currentU
 		checked++
 
 		exact := exactStationNameMatch(name, item.Name)
+		countryCode := strings.ToUpper(strings.TrimSpace(item.CountryCode))
 		sample := a.sampleStream(ctx, altURL, item.Name)
 
 		if sample.Title != "" && !sample.Suspicious {
-			matchLabel := "Radio Browser alternatíva"
+			matchLabel := "Radio Browser alternative"
+			labelCode := "rb_alt"
 			if exact {
-				matchLabel = "Radio Browser (pontos névegyezés)"
+				matchLabel = "Radio Browser (exact name match)"
+				labelCode = "rb_alt_exact"
 			}
 			// If the alternative stream gives embedded metadata directly, keep MetaSource empty
 			// when switching to its URL. Also report the stream title so the user can verify it matches.
-			note := "Az alternatív stream beágyazott metaadatot küld (URL csere után a MetaSource üresen hagyható)."
+			note := "Alternative stream sends embedded metadata (MetaSource can stay empty after replacing URL)."
+			noteCode := "rb_alt_embedded_icy"
 			if sample.Source == SourceEmbeddedOgg {
-				note = "Az alternatív Ogg stream beágyazott tageket küld (URL csere után a MetaSource üresen hagyható)."
+				note = "Alternative Ogg stream sends embedded tags (MetaSource can stay empty after replacing URL)."
+				noteCode = "rb_alt_embedded_ogg"
 			}
 			results = append(results, Candidate{
-				MatchType:  MatchAlternative,
-				SourceKind: SourceRadioBrowser,
-				Label:      matchLabel,
-				URL:        altURL,
-				MetaSource: "",
-				Title:      sample.Title,
-				ExactName:  exact,
-				Codec:      strings.TrimSpace(item.Codec),
-				Bitrate:    item.Bitrate,
-				Compatible: true,
-				Note:       note,
+				MatchType:   MatchAlternative,
+				SourceKind:  SourceRadioBrowser,
+				Label:       matchLabel,
+				LabelCode:   labelCode,
+				URL:         altURL,
+				MetaSource:  "",
+				Title:       sample.Title,
+				ExactName:   exact,
+				Codec:       strings.TrimSpace(item.Codec),
+				Bitrate:     item.Bitrate,
+				CountryCode: countryCode,
+				Compatible:  true,
+				Note:        note,
+				NoteCode:    noteCode,
 			})
 			continue
 		}
@@ -414,22 +422,28 @@ func (a *Analyzer) lookupRadioBrowser(ctx context.Context, stationName, currentU
 		statusCands := a.probeStatusPages(ctx, altURL)
 		if len(statusCands) > 0 {
 			sc := statusCands[0]
-			matchLabel := "Radio Browser alternatíva + " + sc.Label
+			matchLabel := "Radio Browser alternative + " + sc.Label
+			labelCode := "rb_alt_plus_status"
 			if exact {
-				matchLabel = "Radio Browser (pontos név) + " + sc.Label
+				matchLabel = "Radio Browser (exact name) + " + sc.Label
+				labelCode = "rb_alt_exact_plus_status"
 			}
 			results = append(results, Candidate{
-				MatchType:  MatchAlternative,
-				SourceKind: SourceRadioBrowser,
-				Label:      matchLabel,
-				URL:        altURL,
-				MetaSource: sc.MetaSource,
-				Title:      sc.Title,
-				ExactName:  exact,
-				Codec:      strings.TrimSpace(item.Codec),
-				Bitrate:    item.Bitrate,
-				Compatible: sc.Compatible,
-				Note:       sc.Note,
+				MatchType:   MatchAlternative,
+				SourceKind:  SourceRadioBrowser,
+				Label:       matchLabel,
+				LabelCode:   labelCode,
+				URL:         altURL,
+				MetaSource:  sc.MetaSource,
+				Title:       sc.Title,
+				ExactName:   exact,
+				Codec:       strings.TrimSpace(item.Codec),
+				Bitrate:     item.Bitrate,
+				CountryCode: countryCode,
+				Compatible:  sc.Compatible,
+				Note:        sc.Note,
+				NoteCode:    sc.NoteCode,
+				NoteParams:  cloneStringMap(sc.NoteParams),
 			})
 		}
 	}

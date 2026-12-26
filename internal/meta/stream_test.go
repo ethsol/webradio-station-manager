@@ -218,7 +218,7 @@ func TestSampleStream_Redirects(t *testing.T) {
 
 	a := NewAnalyzer(Config{DialTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second, MaxRedirects: 5})
 	res := a.SampleStream(context.Background(), tooMany.URL+"/hop/0", "Loop FM")
-	if res.Error == "" || !strings.Contains(res.Error, "túl sok átirányítás") {
+	if res.Error == "" || !strings.Contains(strings.ToLower(res.Error), "too many redirects") {
 		t.Fatalf("expected max redirects error, got: %+v", res)
 	}
 }

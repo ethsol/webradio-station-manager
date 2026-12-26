@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"fusionbeat-web-manager/internal/meta"
-	"fusionbeat-web-manager/internal/radio"
+	"webradio-station-manager/internal/meta"
+	"webradio-station-manager/internal/radio"
 )
 
 func TestSearchEndpoints(t *testing.T) {

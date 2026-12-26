@@ -31,10 +31,21 @@ import {
   writeRadioStations,
 } from './api';
 import {
+  formatErrorWithLabel,
+  I18nProvider,
+  LanguageDropdown,
+  RADIO_MODE_LABELS,
+  translateLogoResultMessage,
+  translateSyncJobMessage,
+  useI18n,
+} from './i18n';
+import {
   DEFAULT_LOGO_OPTIONS,
   EQUALIZER_GENRES,
   normalizeLogoKey,
+  normalizeRadioMode,
   type HealthResponse,
+  type Language,
   type LogoFileInfo,
   type LogoJobSnapshot,
   type LogoLimits,
@@ -111,14 +122,35 @@ function formatGainDb(tenthsDb: number): string {
   return `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB`;
 }
 
-function formatUptime(seconds: number): string {
+function formatUptime(seconds: number, lang: Language): string {
   const s = Math.max(0, Math.floor(seconds));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const rem = s % 60;
+  if (lang === 'en') {
+    if (h > 0) return `${h}h ${m}m ${rem}s`;
+    if (m > 0) return `${m}m ${rem}s`;
+    return `${rem}s`;
+  }
   if (h > 0) return `${h}ó ${m}p ${rem}mp`;
   if (m > 0) return `${m}p ${rem}mp`;
   return `${rem}mp`;
+}
+
+function loadLegacyRadioMode(): RadioMode {
+  try {
+    return normalizeRadioMode(window.localStorage.getItem('wsm_radio_mode') ?? window.localStorage.getItem('radioMode'));
+  } catch {
+    return 'local';
+  }
+}
+
+function storeRadioMode(mode: RadioMode): void {
+  try {
+    window.localStorage.setItem('wsm_radio_mode', mode);
+  } catch {
+    // ignore storage restrictions
+  }
 }
 
 function formatBytes(bytes: number): string {
@@ -132,9 +164,24 @@ function isSyncJobSnapshot(value: unknown): value is SyncJobSnapshot {
 }
 
 export function App() {
+  return (
+    <I18nProvider>
+      <AppInner />
+    </I18nProvider>
+  );
+}
+
+function AppInner() {
+  const { lang, setLang, tr } = useI18n();
+  const langRef = useRef<Language>(lang);
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [radioStatus, setRadioStatus] = useState<RadioStatus | null>(null);
-  const [radioMode, setRadioMode] = useState<RadioMode>('mock');
+  const [radioMode, setRadioMode] = useState<RadioMode>(loadLegacyRadioMode);
+  const [yobbRadioEnabled, setYobbRadioEnabled] = useState(false);
   const [radioIp, setRadioIp] = useState('');
   const [savedRadioIp, setSavedRadioIp] = useState('');
   const [testingConn, setTestingConn] = useState(false);
@@ -218,7 +265,7 @@ export function App() {
         return previous;
       });
       setDirty(true);
-      setNotice({ kind: 'info', text: 'Visszavonva.' });
+      setNotice({ kind: 'info', text: langRef.current === 'hu' ? 'Visszavonva.' : 'Undone.' });
       return prevPast.slice(0, -1);
     });
   }, []);
@@ -232,7 +279,7 @@ export function App() {
         return next;
       });
       setDirty(true);
-      setNotice({ kind: 'info', text: 'Újra végrehajtva.' });
+      setNotice({ kind: 'info', text: langRef.current === 'hu' ? 'Újra végrehajtva.' : 'Redone.' });
       return prevFuture.slice(1);
     });
   }, []);
@@ -335,14 +382,32 @@ export function App() {
       ]);
       const loadedRows = (list.stations ?? []).map(makeRow);
       setHealth(h);
+      const yrEnabled = Boolean(settingsRes?.yobbradioEnabled ?? h.yobbradioEnabled);
+      setYobbRadioEnabled(yrEnabled);
       if (settingsRes) {
-        setRadioMode(settingsRes.radioMode);
+        let mode = normalizeRadioMode(settingsRes.radioMode);
+        if (mode === 'yobbradio' && !yrEnabled) {
+          mode = 'local';
+        }
+        setRadioMode(mode);
+        storeRadioMode(mode);
         setRadioIp(settingsRes.radioIp ?? '');
         setSavedRadioIp(settingsRes.radioIp ?? '');
+        if (settingsRes.language === 'en' || settingsRes.language === 'hu') {
+          let hasLocalLang = false;
+          try {
+            hasLocalLang = Boolean(window.localStorage.getItem('wsm_language'));
+          } catch {
+            // ignore
+          }
+          if (!hasLocalLang) {
+            setLang(settingsRes.language);
+          }
+        }
         if (settingsRes.lastSyncedAt) {
           setLastSyncedAt(new Date(settingsRes.lastSyncedAt));
         }
-        if (settingsRes.lastStatus && settingsRes.radioMode === 'esp32') {
+        if (settingsRes.lastStatus && mode === 'fusionbeat') {
           setRadioStatus(settingsRes.lastStatus);
         } else {
           setRadioStatus(s);
@@ -384,18 +449,27 @@ export function App() {
       if (showNotice) {
         setNotice({
           kind: 'success',
-          text: `${loadedRows.length} állomás beolvasva a helyi munkaterületből (mock).`,
+          text:
+            langRef.current === 'hu'
+              ? `${loadedRows.length} állomás beolvasva a helyi tesztfájlból.`
+              : `Loaded ${loadedRows.length} station(s) from the local test file.`,
         });
       }
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Ismeretlen hiba az API elérésekor.',
+        text: formatErrorWithLabel(
+          langRef.current,
+          'API hiba',
+          'API error',
+          err,
+          'Unknown error contacting the backend API.'
+        ),
       });
     } finally {
       setLoading(false);
     }
-  }, [connectLogoJobStream]);
+  }, [connectLogoJobStream, setLang]);
 
   const connectSyncJobStream = useCallback(
     (jobId: string, op: 'read' | 'write') => {
@@ -414,7 +488,10 @@ export function App() {
             syncEventSourceRef.current = null;
             setBusy(false);
             setLastSyncedAt(new Date());
-            setNotice({ kind: 'success', text: snap.message });
+            setNotice({
+              kind: 'success',
+              text: translateSyncJobMessage(langRef.current, snap),
+            });
             if (op === 'read') {
               void loadStaging(true, false);
             } else {
@@ -427,9 +504,13 @@ export function App() {
             es.close();
             syncEventSourceRef.current = null;
             setBusy(false);
+            const rawErr = snap.error || snap.message || 'Radio synchronization failed.';
             setNotice({
               kind: 'error',
-              text: snap.error || snap.message || 'Rádió szinkronizálási hiba.',
+              text:
+                langRef.current === 'hu'
+                  ? `Szinkronizálási hiba: ${rawErr}`
+                  : `Sync error: ${rawErr}`,
             });
             void fetchRadioStatus().then(setRadioStatus).catch(() => {});
           }
@@ -462,13 +543,18 @@ export function App() {
   }, [connectSyncJobStream, syncJob]);
 
   const persistSettings = useCallback(
-    async (nextMode: RadioMode, nextIp: string): Promise<boolean> => {
+    async (nextMode: RadioMode, nextIp: string, nextLang?: Language): Promise<boolean> => {
       try {
-        const saved = await saveSettings(nextMode, nextIp);
-        setRadioMode(saved.radioMode);
+        const saved = await saveSettings(nextMode, nextIp, nextLang ?? langRef.current);
+        const mode = normalizeRadioMode(saved.radioMode);
+        setRadioMode(mode);
+        storeRadioMode(mode);
         setRadioIp(saved.radioIp ?? '');
         setSavedRadioIp(saved.radioIp ?? '');
-        if (saved.radioMode === 'esp32' && saved.lastStatus) {
+        if (typeof saved.yobbradioEnabled === 'boolean') {
+          setYobbRadioEnabled(saved.yobbradioEnabled);
+        }
+        if (mode === 'fusionbeat' && saved.lastStatus) {
           setRadioStatus(saved.lastStatus);
         } else {
           void fetchRadioStatus().then(setRadioStatus).catch(() => {});
@@ -477,7 +563,13 @@ export function App() {
       } catch (err) {
         setNotice({
           kind: 'error',
-          text: err instanceof Error ? err.message : 'Beállítások mentése sikertelen.',
+          text: formatErrorWithLabel(
+            langRef.current,
+            'Beállítások mentése sikertelen',
+            'Failed to save settings',
+            err,
+            'Failed to save settings.'
+          ),
         });
         return false;
       }
@@ -485,15 +577,24 @@ export function App() {
     []
   );
 
+  const handleLanguageChange = (nextLang: Language) => {
+    setLang(nextLang);
+    void persistSettings(radioMode, radioIp, nextLang);
+  };
+
   const handleModeChange = async (nextMode: RadioMode) => {
     const ok = await persistSettings(nextMode, radioIp);
     if (ok) {
+      const label = RADIO_MODE_LABELS[lang][nextMode];
       setNotice({
         kind: 'info',
         text:
-          nextMode === 'esp32'
-            ? 'Mód átváltva: ESP32 Rádió. A szerkesztés továbbra is helyben történik, csak Beolvasás/Írás kommunikál a rádióval.'
-            : 'Mód átváltva: Mock (helyi munkaterület).',
+          nextMode === 'fusionbeat'
+            ? tr(
+                `Mód átváltva: ${label}. A szerkesztés továbbra is helyben történik, csak Beolvasás/Írás kommunikál a rádióval.`,
+                `Mode switched to: ${label}. Editing stays local; only Read/Write communicates with the radio.`
+              )
+            : tr(`Mód átváltva: ${label}.`, `Mode switched to: ${label}.`),
       });
     }
   };
@@ -503,7 +604,10 @@ export function App() {
     if (!trimmed) {
       setNotice({
         kind: 'warning',
-        text: 'Add meg a rádió IP-címét vagy hosztnevét (pl. 192.168.1.50 vagy fusionbeat.local).',
+        text: tr(
+          'Add meg a rádió IP-címét vagy hosztnevét (pl. 192.168.1.50 vagy fusionbeat.local).',
+          'Please enter the radio IP address or hostname (e.g. 192.168.1.50 or fusionbeat.local).'
+        ),
       });
       return;
     }
@@ -514,21 +618,33 @@ export function App() {
       const status = await testRadioConnection(trimmed);
       setRadioStatus(status);
       const freeText = status.storage
-        ? `, szabad LittleFS: ${formatBytes(status.storage.freeBytes)}`
+        ? tr(
+            `, szabad LittleFS: ${formatBytes(status.storage.freeBytes)}`,
+            `, free LittleFS: ${formatBytes(status.storage.freeBytes)}`
+          )
         : '';
       const playText = status.playing
-        ? 'Lejátszás'
+        ? tr('Lejátszás', 'Playing')
         : status.paused
-          ? 'Szünet'
-          : 'Megállítva';
+          ? tr('Szünet', 'Paused')
+          : tr('Megállítva', 'Stopped');
       setNotice({
         kind: 'success',
-        text: `Kapcsolat OK (${status.target}) · ${playText}${freeText}.`,
+        text: tr(
+          `Kapcsolat OK (${status.target}) · ${playText}${freeText}.`,
+          `Connection OK (${status.target}) · ${playText}${freeText}.`
+        ),
       });
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'A rádió nem érhető el.',
+        text: formatErrorWithLabel(
+          lang,
+          'Kapcsolódási hiba',
+          'Connection error',
+          err,
+          'Radio is unreachable.'
+        ),
       });
     } finally {
       setTestingConn(false);
@@ -536,20 +652,36 @@ export function App() {
   };
 
   const handleReadFromRadio = async () => {
-    if (radioMode !== 'esp32') {
+    if (radioMode === 'local') {
       await loadStaging(true, true);
+      return;
+    }
+    if (radioMode === 'yobbradio') {
+      setNotice({
+        kind: 'error',
+        text: formatErrorWithLabel(
+          lang,
+          'Beolvasási hiba',
+          'Read error',
+          new Error('radio backend not yet implemented: YobbRadio PullToStaging is not implemented yet'),
+          'YobbRadio backend is not implemented yet.'
+        ),
+      });
       return;
     }
     if (!radioIp.trim()) {
       setNotice({
         kind: 'warning',
-        text: 'Add meg a rádió IP-címét a beolvasás előtt.',
+        text: tr(
+          'Add meg a rádió IP-címét a beolvasás előtt.',
+          'Please enter the radio IP address before reading.'
+        ),
       });
       return;
     }
     setBusy(true);
     try {
-      const ok = await persistSettings('esp32', radioIp);
+      const ok = await persistSettings('fusionbeat', radioIp);
       if (!ok) {
         setBusy(false);
         return;
@@ -566,7 +698,13 @@ export function App() {
       setBusy(false);
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Beolvasás indítása sikertelen.',
+        text: formatErrorWithLabel(
+          lang,
+          'Beolvasási hiba',
+          'Read error',
+          err,
+          'Failed to start reading from radio.'
+        ),
       });
     }
   };
@@ -645,7 +783,10 @@ export function App() {
     });
     commitRows((prev) => [...prev, newRow]);
     setServerIssues([]);
-    setNotice({ kind: 'info', text: 'Új állomássor hozzáadva.' });
+    setNotice({
+      kind: 'info',
+      text: tr('Új állomássor hozzáadva.', 'New station row added.'),
+    });
     window.requestAnimationFrame(() => {
       rowRefs.current.get(newRow.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
@@ -661,8 +802,14 @@ export function App() {
         kind: 'success',
         text:
           created.length === 1
-            ? `„${created[0].name || 'Állomás'}” hozzáadva a listához (Undo-val visszavonható).`
-            : `${created.length} állomás hozzáadva a listához (Undo-val visszavonható).`,
+            ? tr(
+                `„${created[0].name || 'Állomás'}” hozzáadva a listához (Undo-val visszavonható).`,
+                `"${created[0].name || 'Station'}" added to list (can be undone).`
+              )
+            : tr(
+                `${created.length} állomás hozzáadva a listához (Undo-val visszavonható).`,
+                `${created.length} stations added to list (can be undone).`
+              ),
       });
       const last = created[created.length - 1];
       window.requestAnimationFrame(() => {
@@ -685,7 +832,10 @@ export function App() {
           );
           setNotice({
             kind: 'success',
-            text: `MyOnlineRadio ID (${id}) beírva a(z) „${stationName || rowId}” sorba (Undo-val visszavonható).`,
+            text: tr(
+              `MyOnlineRadio ID (${id}) beírva a(z) „${stationName || rowId}” sorba (Undo-val visszavonható).`,
+              `MyOnlineRadio ID (${id}) set on "${stationName || rowId}" (can be undone).`
+            ),
           });
         },
       });
@@ -736,7 +886,10 @@ export function App() {
     setServerIssues([]);
     commitRows((prev) => prev.filter((row) => !selectedIds.has(row.id)));
     setSelectedIds(new Set());
-    setNotice({ kind: 'info', text: `${selectedCount} kijelölt sor törölve.` });
+    setNotice({
+      kind: 'info',
+      text: tr(`${selectedCount} kijelölt sor törölve.`, `Deleted ${selectedCount} selected row(s).`),
+    });
   };
 
   const handleMoveRow = (index: number, delta: -1 | 1) => {
@@ -792,23 +945,38 @@ export function App() {
       if (errCount > 0) {
         setNotice({
           kind: 'warning',
-          text: `"${file.name}" megnyitva (${parsed.rowCount} sor), de ${errCount} validációs hiba és ${warnCount} figyelmeztetés található.`,
+          text: tr(
+            `"${file.name}" megnyitva (${parsed.rowCount} sor), de ${errCount} validációs hiba és ${warnCount} figyelmeztetés található.`,
+            `Opened "${file.name}" (${parsed.rowCount} rows) with ${errCount} validation error(s) and ${warnCount} warning(s).`
+          ),
         });
       } else if (warnCount > 0) {
         setNotice({
           kind: 'warning',
-          text: `"${file.name}" megnyitva (${parsed.rowCount} sor, ${warnCount} figyelmeztetés).`,
+          text: tr(
+            `"${file.name}" megnyitva (${parsed.rowCount} sor, ${warnCount} figyelmeztetés).`,
+            `Opened "${file.name}" (${parsed.rowCount} rows, ${warnCount} warning(s)).`
+          ),
         });
       } else {
         setNotice({
           kind: 'success',
-          text: `"${file.name}" sikeresen importálva (${parsed.rowCount} állomás).`,
+          text: tr(
+            `"${file.name}" sikeresen importálva (${parsed.rowCount} állomás).`,
+            `Successfully imported "${file.name}" (${parsed.rowCount} station(s)).`
+          ),
         });
       }
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Fájl importálása sikertelen.',
+        text: formatErrorWithLabel(
+          lang,
+          'Importálási hiba',
+          'Import error',
+          err,
+          'Failed to import playlist file.'
+        ),
       });
     } finally {
       setBusy(false);
@@ -829,15 +997,27 @@ export function App() {
       setServerIssues(merged.issues ?? []);
 
       const errCount = (merged.issues ?? []).filter((i) => i.severity === 'error').length;
-      const summary = `Összefűzve ("${file.name}"): +${merged.added} új, ${merged.updated} frissítve, ${merged.skipped} duplikátum kihagyva.`;
+      const summary = tr(
+        `Összefűzve ("${file.name}"): +${merged.added} új, ${merged.updated} frissítve, ${merged.skipped} duplikátum kihagyva.`,
+        `Merged ("${file.name}"): +${merged.added} added, ${merged.updated} updated, ${merged.skipped} duplicate(s) skipped.`
+      );
       setNotice({
         kind: errCount > 0 ? 'warning' : 'success',
-        text: errCount > 0 ? `${summary} Figyelem: ${errCount} validációs hiba!` : summary,
+        text:
+          errCount > 0
+            ? `${summary} ${tr(`Figyelem: ${errCount} validációs hiba!`, `Warning: ${errCount} validation error(s)!`)}`
+            : summary,
       });
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Fájl összefűzése sikertelen.',
+        text: formatErrorWithLabel(
+          lang,
+          'Összefűzési hiba',
+          'Merge error',
+          err,
+          'Failed to merge playlist file.'
+        ),
       });
     } finally {
       setBusy(false);
@@ -859,7 +1039,10 @@ export function App() {
       setDirty(false);
       setNotice({
         kind: 'success',
-        text: `FusionBeat V3 fájl exportálva: ${filename} (${stations.length} állomás).`,
+        text: tr(
+          `FusionBeat V3 fájl exportálva: ${filename} (${stations.length} állomás).`,
+          `Exported FusionBeat V3 file: ${filename} (${stations.length} station(s)).`
+        ),
       });
     } catch (err) {
       if (err instanceof ApiError && err.issues) {
@@ -867,10 +1050,13 @@ export function App() {
       }
       setNotice({
         kind: 'error',
-        text:
-          err instanceof Error
-            ? `Exportálás sikertelen: ${err.message}`
-            : 'Exportálás sikertelen.',
+        text: formatErrorWithLabel(
+          lang,
+          'Exportálási hiba',
+          'Export error',
+          err,
+          'Export failed.'
+        ),
       });
     } finally {
       setBusy(false);
@@ -878,7 +1064,7 @@ export function App() {
   };
 
   const handleWriteToRadio = async () => {
-    if (radioMode !== 'esp32') {
+    if (radioMode === 'local') {
       setBusy(true);
       try {
         await writeRadioStations(stations);
@@ -888,7 +1074,10 @@ export function App() {
         setLastLoaded(new Date());
         setNotice({
           kind: 'success',
-          text: `${stations.length} állomás mentve a helyi munkaterületbe (mock).`,
+          text: tr(
+            `${stations.length} állomás mentve a helyi tesztfájlba.`,
+            `Saved ${stations.length} station(s) to the local test file.`
+          ),
         });
       } catch (err) {
         if (err instanceof ApiError && err.issues) {
@@ -896,10 +1085,7 @@ export function App() {
         }
         setNotice({
           kind: 'error',
-          text:
-            err instanceof Error
-              ? `Mentés sikertelen: ${err.message}`
-              : 'Mentés sikertelen.',
+          text: formatErrorWithLabel(lang, 'Mentési hiba', 'Save error', err, 'Save failed.'),
         });
       } finally {
         setBusy(false);
@@ -907,17 +1093,34 @@ export function App() {
       return;
     }
 
+    if (radioMode === 'yobbradio') {
+      setNotice({
+        kind: 'error',
+        text: formatErrorWithLabel(
+          lang,
+          'Írási hiba',
+          'Write error',
+          new Error('radio backend not yet implemented: YobbRadio PushFromStaging is not implemented yet'),
+          'YobbRadio backend is not implemented yet.'
+        ),
+      });
+      return;
+    }
+
     if (!radioIp.trim()) {
       setNotice({
         kind: 'warning',
-        text: 'Add meg a rádió IP-címét a feltöltés előtt.',
+        text: tr(
+          'Add meg a rádió IP-címét a feltöltés előtt.',
+          'Please enter the radio IP address before uploading.'
+        ),
       });
       return;
     }
 
     setBusy(true);
     try {
-      const ok = await persistSettings('esp32', radioIp);
+      const ok = await persistSettings('fusionbeat', radioIp);
       if (!ok) {
         setBusy(false);
         return;
@@ -932,7 +1135,10 @@ export function App() {
         setBusy(false);
         setNotice({
           kind: 'success',
-          text: `${stations.length} állomás elküldve a rádióra.`,
+          text: tr(
+            `${stations.length} állomás elküldve a rádióra.`,
+            `Sent ${stations.length} station(s) to the radio.`
+          ),
         });
       }
     } catch (err) {
@@ -942,10 +1148,13 @@ export function App() {
       }
       setNotice({
         kind: 'error',
-        text:
-          err instanceof Error
-            ? `Írás a rádióra sikertelen: ${err.message}`
-            : 'Írás a rádióra sikertelen.',
+        text: formatErrorWithLabel(
+          lang,
+          'Rádióra írási hiba',
+          'Write to radio error',
+          err,
+          'Failed to write to radio.'
+        ),
       });
     }
   };
@@ -1011,16 +1220,22 @@ export function App() {
       if (appliedCount > 0) {
         setNotice({
           kind: 'success',
-          text: `${appliedCount} állomás frissítve a META Manager eredményeivel (Undo-val visszavonható).`,
+          text: tr(
+            `${appliedCount} állomás frissítve a META Manager eredményeivel (Undo-val visszavonható).`,
+            `Updated ${appliedCount} station(s) from META Manager results (can be undone).`
+          ),
         });
       } else {
         setNotice({
           kind: 'warning',
-          text: 'Nem történt módosítás (az állomások megváltoztak vagy védettek).',
+          text: tr(
+            'Nem történt módosítás (az állomások megváltoztak vagy védettek).',
+            'No changes applied (stations changed or are protected).'
+          ),
         });
       }
     },
-    [commitRows]
+    [commitRows, tr]
   );
 
   const handleMetaNotice = useCallback(
@@ -1089,8 +1304,14 @@ export function App() {
         kind: 'info',
         text:
           scope === 'selected'
-            ? 'Jelölj ki legalább egy állomást a logókereséshez.'
-            : 'Minden állomás rendelkezik már logóval.',
+            ? tr(
+                'Jelölj ki legalább egy állomást a logókereséshez.',
+                'Select at least one station to search for logos.'
+              )
+            : tr(
+                'Minden állomás rendelkezik már logóval.',
+                'Every station already has a logo.'
+              ),
       });
       return;
     }
@@ -1107,12 +1328,21 @@ export function App() {
       connectLogoJobStream(snap.id);
       setNotice({
         kind: 'info',
-        text: `Logókeresés elindítva (${targets.length} állomás, ${logoOptions.size}×${logoOptions.size} px / ${logoOptions.colorMode}).`,
+        text: tr(
+          `Logókeresés elindítva (${targets.length} állomás, ${logoOptions.size}×${logoOptions.size} px / ${logoOptions.colorMode}).`,
+          `Logo search started (${targets.length} station(s), ${logoOptions.size}×${logoOptions.size} px / ${logoOptions.colorMode}).`
+        ),
       });
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Logókeresés indítása sikertelen.',
+        text: formatErrorWithLabel(
+          lang,
+          'Logókeresési hiba',
+          'Logo search error',
+          err,
+          'Failed to start logo search.'
+        ),
       });
     }
   };
@@ -1122,11 +1352,14 @@ export function App() {
     try {
       const snap = await cancelLogoJob(logoJob.id);
       setLogoJob(snap);
-      setNotice({ kind: 'info', text: 'Logókeresés megszakítva.' });
+      setNotice({
+        kind: 'info',
+        text: tr('Logókeresés megszakítva.', 'Logo search cancelled.'),
+      });
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Megszakítás sikertelen.',
+        text: formatErrorWithLabel(lang, 'Megszakítási hiba', 'Cancel error', err, 'Cancel failed.'),
       });
     }
   };
@@ -1138,12 +1371,21 @@ export function App() {
       void fetchRadioStatus().then(setRadioStatus).catch(() => {});
       setNotice({
         kind: 'success',
-        text: `„${stationName}” logó törölve (${res.removedFilename}).`,
+        text: tr(
+          `„${stationName}” logó törölve (${res.removedFilename}).`,
+          `Deleted logo for "${stationName}" (${res.removedFilename}).`
+        ),
       });
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Logó törlése sikertelen.',
+        text: formatErrorWithLabel(
+          lang,
+          'Logó törlési hiba',
+          'Logo delete error',
+          err,
+          'Failed to delete logo.'
+        ),
       });
     }
   };
@@ -1152,38 +1394,49 @@ export function App() {
   const syncRunning = syncJob?.phase === 'queued' || syncJob?.phase === 'running';
   const storageFree = radioStatus?.storage?.freeBytes;
   const storageLow =
-    radioMode === 'esp32' &&
+    radioMode === 'fusionbeat' &&
     typeof storageFree === 'number' &&
     storageFree < 64 * 1024;
   const playbackLabel =
-    radioMode === 'esp32' && radioStatus?.connected
+    radioMode === 'fusionbeat' && radioStatus?.connected
       ? radioStatus.playing
-        ? 'Lejátszás'
+        ? tr('Lejátszás', 'Playing')
         : radioStatus.paused
-          ? 'Szünet'
-          : 'Megállítva'
+          ? tr('Szünet', 'Paused')
+          : tr('Megállítva', 'Stopped')
       : '—';
+  const dateLocale = lang === 'hu' ? 'hu-HU' : 'en-US';
 
   return (
     <div className="page">
       <header className="header">
         <div>
-          <p className="eyebrow">FusionBeat · 2. Fázis – ESP32-S3 Szinkronizálás</p>
-          <h1>Web Station Manager</h1>
+          <p className="eyebrow">
+            {tr('WebRadio Station Manager · FusionBeat kompatibilis', 'WebRadio Station Manager · FusionBeat compatible')}
+          </p>
+          <h1>WebRadio Station Manager</h1>
         </div>
         <div className="header-actions">
-          <div className="radio-mode-bar" role="group" aria-label="Rádió kapcsolat mód">
+          <LanguageDropdown
+            value={lang}
+            onChange={handleLanguageChange}
+            ariaLabel={tr('Nyelv kiválasztása', 'Language selector')}
+          />
+          <div className="radio-mode-bar" role="group" aria-label={tr('Rádió kapcsolat mód', 'Radio connection mode')}>
             <select
               className="select"
-              aria-label="Működési mód"
+              aria-label={tr('Működési mód', 'Operating mode')}
               value={radioMode}
               onChange={(e) => void handleModeChange(e.target.value as RadioMode)}
               disabled={busy || syncRunning}
             >
-              <option value="mock">Mock (helyi)</option>
-              <option value="esp32">ESP32 Rádió</option>
+              <option value="local">{RADIO_MODE_LABELS[lang].local}</option>
+              <option value="fusionbeat">{RADIO_MODE_LABELS[lang].fusionbeat}</option>
+              {yobbRadioEnabled && (
+                <option value="yobbradio">{RADIO_MODE_LABELS[lang].yobbradio}</option>
+              )}
             </select>
-            {radioMode === 'esp32' && (
+            {radioMode === 'fusionbeat' && (
               <>
                 <input
                   type="text"
@@ -1200,8 +1453,8 @@ export function App() {
                       void handleTestConnection();
                     }
                   }}
-                  placeholder="pl. 192.168.1.50"
-                  aria-label="Radio IP vagy hosztnév"
+                  placeholder={tr('pl. 192.168.1.50', 'e.g. 192.168.1.50')}
+                  aria-label={tr('Radio IP vagy hosztnév', 'Radio IP or hostname')}
                   disabled={busy || syncRunning}
                 />
                 <button
@@ -1210,17 +1463,29 @@ export function App() {
                   onClick={() => void handleTestConnection()}
                   disabled={testingConn || busy || syncRunning}
                 >
-                  {testingConn ? 'Teszt...' : 'Kapcsolat tesztelése'}
+                  {testingConn
+                    ? tr('Teszt...', 'Testing...')
+                    : tr('Kapcsolat tesztelése', 'Test connection')}
                 </button>
               </>
             )}
           </div>
           <span className={`pill ${isHealthy ? 'pill-ok' : 'pill-warn'}`}>
-            {loading && !health ? 'Csatlakozás...' : isHealthy ? 'Backend OK' : 'Hiba'}
+            {loading && !health
+              ? tr('Csatlakozás...', 'Connecting...')
+              : isHealthy
+                ? 'Backend OK'
+                : tr('Hiba', 'Error')}
           </span>
           {dirty && (
-            <span className="pill pill-dirty" title="Helyben módosított, még nem szinkronizált állapot">
-              Nem szinkronizált
+            <span
+              className="pill pill-dirty"
+              title={tr(
+                'Helyben módosított, még nem szinkronizált állapot',
+                'Modified locally, not yet synced'
+              )}
+            >
+              {tr('Nem szinkronizált', 'Unsynced')}
             </span>
           )}
           <button
@@ -1229,7 +1494,9 @@ export function App() {
             onClick={() => void handleReadFromRadio()}
             disabled={loading || busy || syncRunning}
           >
-            {loading ? 'Beolvasás...' : 'Beolvasás rádióból'}
+            {loading
+              ? tr('Beolvasás...', 'Reading...')
+              : tr('Beolvasás rádióból', 'Read from radio')}
           </button>
           <button
             type="button"
@@ -1238,13 +1505,22 @@ export function App() {
             disabled={loading || busy || syncRunning || errorIssues.length > 0}
             title={
               errorIssues.length > 0
-                ? 'Javítsd a validációs hibákat (pl. max. 96 kedvenc) az írás előtt.'
-                : radioMode === 'esp32'
-                  ? 'Helyi lista és logók szinkronizálása az ESP32 rádióra'
-                  : 'Lista mentése a helyi munkaterületbe (MockRadioClient)'
+                ? tr(
+                    'Javítsd a validációs hibákat (pl. max. 96 kedvenc) az írás előtt.',
+                    'Fix validation errors (e.g. max 96 favorites) before writing.'
+                  )
+                : radioMode === 'fusionbeat'
+                  ? tr(
+                      'Helyi lista és logók szinkronizálása a FusionBeat rádióra',
+                      'Sync local list and logos to the FusionBeat radio'
+                    )
+                  : tr(
+                      'Lista mentése a helyi tesztfájlba',
+                      'Save list to the local test file'
+                    )
             }
           >
-            Írás rádióra
+            {tr('Írás rádióra', 'Write to radio')}
           </button>
         </div>
       </header>
@@ -1257,15 +1533,18 @@ export function App() {
         >
           <div className="sync-progress-header">
             <strong>
-              {syncJob.operation === 'read' ? 'Beolvasás rádióból' : 'Írás rádióra'}:{' '}
+              {syncJob.operation === 'read'
+                ? tr('Beolvasás rádióból', 'Read from radio')
+                : tr('Írás rádióra', 'Write to radio')}
+              :{' '}
               {syncJob.phase === 'running' || syncJob.phase === 'queued'
-                ? 'Folyamatban…'
+                ? tr('Folyamatban…', 'In progress…')
                 : syncJob.phase === 'completed'
-                  ? 'Kész'
-                  : 'Hiba'}
+                  ? tr('Kész', 'Completed')
+                  : tr('Hiba', 'Failed')}
             </strong>
             <span className="muted small">
-              {syncJob.percent}% · {syncJob.message}
+              {syncJob.percent}% · {translateSyncJobMessage(lang, syncJob)}
             </span>
             {!syncRunning && (
               <button
@@ -1273,7 +1552,7 @@ export function App() {
                 className="btn btn-sm"
                 onClick={() => setSyncJob(null)}
               >
-                Bezárás
+                {tr('Bezárás', 'Close')}
               </button>
             )}
           </div>
@@ -1293,94 +1572,114 @@ export function App() {
             type="button"
             className="alert-close"
             onClick={() => setNotice(null)}
-            aria-label="Üzenet bezárása"
+            aria-label={tr('Üzenet bezárása', 'Dismiss message')}
           >
             ×
           </button>
         </div>
       )}
 
-      <section className="grid" aria-label="Rendszerállapot">
+      <section className="grid" aria-label={tr('Rendszerállapot', 'System status')}>
         <article className="card">
           <span className="card-label">API / Health</span>
           <strong className="card-value">{health ? health.status.toUpperCase() : '—'}</strong>
           <span className="card-meta">
-            Verzió: {health?.version ?? '—'} · Uptime:{' '}
-            {health ? formatUptime(health.uptimeSeconds) : '—'}
+            {tr('Verzió', 'Version')}: {health?.version ?? '—'} · Uptime:{' '}
+            {health ? formatUptime(health.uptimeSeconds, lang) : '—'}
           </span>
         </article>
 
         <article className="card">
           <span className="card-label">
-            Rádió ({radioMode === 'esp32' ? 'ESP32-S3' : 'Mock'})
+            {tr('Rádió', 'Radio')} ({RADIO_MODE_LABELS[lang][radioMode]})
           </span>
           <strong className="card-value">
-            {radioMode === 'esp32'
+            {radioMode === 'fusionbeat'
               ? radioStatus?.connected
                 ? playbackLabel
-                : 'Nincs kapcsolat'
-              : 'Helyi staging'}
+                : tr('Nincs kapcsolat', 'Disconnected')
+              : radioMode === 'yobbradio'
+                ? tr('Előkészítve (stub)', 'Stub')
+                : tr('Helyi staging', 'Local staging')}
           </strong>
           <span className="card-meta">
-            {radioMode === 'esp32' ? (
+            {radioMode === 'fusionbeat' ? (
               <>
                 {radioStatus?.stationName ? `${radioStatus.stationName} · ` : ''}
                 {dirty
-                  ? 'Módosítva (szinkronizálatlan)'
+                  ? tr('Módosítva (szinkronizálatlan)', 'Modified (unsynced)')
                   : lastSyncedAt
-                    ? `Szinkronban: ${lastSyncedAt.toLocaleTimeString('hu-HU')}`
-                    : 'Nincs még szinkronizálva'}
+                    ? tr(
+                        `Szinkronban: ${lastSyncedAt.toLocaleTimeString(dateLocale)}`,
+                        `Synced: ${lastSyncedAt.toLocaleTimeString(dateLocale)}`
+                      )
+                    : tr('Nincs még szinkronizálva', 'Not synced yet')}
               </>
             ) : (
-              `Helyi szerkesztés · ${dirty ? 'Nem mentett' : 'Mentve'}`
+              tr(
+                `Helyi szerkesztés · ${dirty ? 'Nem mentett' : 'Mentve'}`,
+                `Local editing · ${dirty ? 'Unsaved' : 'Saved'}`
+              )
             )}
           </span>
         </article>
 
         <article className="card">
-          <span className="card-label">Állomások / Kedvencek</span>
+          <span className="card-label">{tr('Állomások / Kedvencek', 'Stations / Favorites')}</span>
           <strong className="card-value">
-            {rows.length} <span className="card-sub">/ {MAX_FAVORITES} kedv. ({favoriteCount})</span>
+            {rows.length}{' '}
+            <span className="card-sub">
+              / {MAX_FAVORITES} {tr('kedv.', 'fav.')} ({favoriteCount})
+            </span>
           </strong>
           <span className={`card-meta ${favoriteCount > MAX_FAVORITES ? 'text-danger' : ''}`}>
             {errorIssues.length > 0
-              ? `${errorIssues.length} validációs hiba`
+              ? tr(
+                  `${errorIssues.length} validációs hiba`,
+                  `${errorIssues.length} validation error(s)`
+                )
               : warningIssues.length > 0
-                ? `Érvényes (${warningIssues.length} figyelmeztetés)`
-                : 'Érvényes V3 (5+1 opcio.)'}
+                ? tr(
+                    `Érvényes (${warningIssues.length} figyelmeztetés)`,
+                    `Valid (${warningIssues.length} warning(s))`
+                  )
+                : tr('Érvényes V3 (5+1 opcio.)', 'Valid V3 (5+1 opt.)')}
           </span>
         </article>
 
         <article className="card">
           <span className="card-label">
-            {radioMode === 'esp32' && radioStatus?.storage
-              ? 'LittleFS tárhely & Logók'
-              : 'Logók (PNG / map.csv)'}
+            {radioMode === 'fusionbeat' && radioStatus?.storage
+              ? tr('LittleFS tárhely & Logók', 'LittleFS storage & Logos')
+              : tr('Logók (PNG / map.csv)', 'Logos (PNG / map.csv)')}
           </span>
           <strong className="card-value">
-            {radioMode === 'esp32' && radioStatus?.storage
-              ? `${formatBytes(radioStatus.storage.freeBytes)} szabad`
+            {radioMode === 'fusionbeat' && radioStatus?.storage
+              ? `${formatBytes(radioStatus.storage.freeBytes)} ${tr('szabad', 'free')}`
               : `${logoStats.present} / ${rows.length}`}
           </strong>
           <span className={`card-meta ${storageLow ? 'text-danger' : ''}`}>
-            {radioMode === 'esp32' && radioStatus?.storage
-              ? `Összesen: ${formatBytes(radioStatus.storage.totalBytes)} · Logók: ${logoStats.present}/${rows.length}${storageLow ? ' · Alacsony (<64 KiB tartalék)!' : ''}`
+            {radioMode === 'fusionbeat' && radioStatus?.storage
+              ? `${tr('Összesen', 'Total')}: ${formatBytes(radioStatus.storage.totalBytes)} · ${tr('Logók', 'Logos')}: ${logoStats.present}/${rows.length}${storageLow ? tr(' · Alacsony (<64 KiB tartalék)!', ' · Low (<64 KiB reserve)!') : ''}`
               : logoStats.missing > 0
-                ? `${logoStats.missing} hiányzik · ${logoOptions.size}px ${logoOptions.colorMode}`
-                : `Teljes · ${logoOptions.size}px ${logoOptions.colorMode}`}
+                ? `${logoStats.missing} ${tr('hiányzik', 'missing')} · ${logoOptions.size}px ${logoOptions.colorMode}`
+                : `${tr('Teljes', 'Complete')} · ${logoOptions.size}px ${logoOptions.colorMode}`}
           </span>
         </article>
       </section>
 
-      <section className="panel" aria-label="FusionBeat V3 állomáslista szerkesztő">
+      <section className="panel" aria-label={tr('FusionBeat V3 állomáslista szerkesztő', 'FusionBeat V3 station list editor')}>
         <div className="panel-header">
           <div>
-            <h2>FusionBeat V3 állomáslista</h2>
+            <h2>{tr('FusionBeat V3 állomáslista', 'FusionBeat V3 station list')}</h2>
             <p className="muted">
-              Oszlopok: <code>Név</code> · <code>URL</code> · <code>Kedvenc (0/1)</code> ·{' '}
-              <code>Műfaj (EQ)</code> · <code>META ID / URL</code> ·{' '}
-              <code>[Gain dB]</code> (opcionális, csak olvasható passthrough)
-              {lastLoaded && ` · Szinkronizálva: ${lastLoaded.toLocaleTimeString('hu-HU')}`}
+              {tr('Oszlopok:', 'Columns:')} <code>{tr('Név', 'Name')}</code> · <code>URL</code> ·{' '}
+              <code>{tr('Kedvenc (0/1)', 'Favorite (0/1)')}</code> ·{' '}
+              <code>{tr('Műfaj (EQ)', 'Genre (EQ)')}</code> · <code>META ID / URL</code> ·{' '}
+              <code>[Gain dB]</code>{' '}
+              {tr('(opcionális, csak olvasható passthrough)', '(optional, read-only passthrough)')}
+              {lastLoaded &&
+                ` · ${tr('Szinkronizálva', 'Loaded')}: ${lastLoaded.toLocaleTimeString(dateLocale)}`}
             </p>
           </div>
         </div>
@@ -1407,19 +1706,19 @@ export function App() {
               onClick={() => openInputRef.current?.click()}
               disabled={busy}
             >
-              Open (Megnyitás)
+              {tr('Megnyitás', 'Open')}
             </button>
             <div className="merge-control">
               <select
                 className="select"
-                aria-label="Duplikáció-kezelés összefűzéskor"
+                aria-label={tr('Duplikáció-kezelés összefűzéskor', 'Duplicate handling during merge')}
                 value={mergeStrategy}
                 onChange={(e) => setMergeStrategy(e.target.value as MergeStrategy)}
                 disabled={busy}
               >
-                <option value="skip">Duplikátum: Kihagyás</option>
-                <option value="fill">Duplikátum: Üresek kitöltése</option>
-                <option value="replace">Duplikátum: Felülírás</option>
+                <option value="skip">{tr('Duplikátum: Kihagyás', 'Duplicate: Skip')}</option>
+                <option value="fill">{tr('Duplikátum: Üresek kitöltése', 'Duplicate: Fill empty')}</option>
+                <option value="replace">{tr('Duplikátum: Felülírás', 'Duplicate: Replace')}</option>
               </select>
               <button
                 type="button"
@@ -1427,7 +1726,7 @@ export function App() {
                 onClick={() => mergeInputRef.current?.click()}
                 disabled={busy}
               >
-                Merge (Összefűzés)
+                {tr('Összefűzés', 'Merge')}
               </button>
             </div>
             <button
@@ -1437,11 +1736,14 @@ export function App() {
               disabled={busy || errorIssues.length > 0}
               title={
                 errorIssues.length > 0
-                  ? 'A mentéshez előbb javítsd a validációs hibákat.'
-                  : 'Letöltés FusionBeat V3 TSV fájlként'
+                  ? tr(
+                      'A mentéshez előbb javítsd a validációs hibákat.',
+                      'Fix validation errors before saving.'
+                    )
+                  : tr('Letöltés FusionBeat V3 TSV fájlként', 'Download as FusionBeat V3 TSV file')
               }
             >
-              Save (Export)
+              {tr('Mentés (Export)', 'Save (Export)')}
             </button>
           </div>
 
@@ -1451,7 +1753,7 @@ export function App() {
               className="btn"
               onClick={handleUndo}
               disabled={past.length === 0 || busy}
-              title="Visszavonás (Ctrl+Z)"
+              title={tr('Visszavonás (Ctrl+Z)', 'Undo (Ctrl+Z)')}
             >
               Undo ({past.length})
             </button>
@@ -1460,7 +1762,7 @@ export function App() {
               className="btn"
               onClick={handleRedo}
               disabled={future.length === 0 || busy}
-              title="Újra (Ctrl+Y / Ctrl+Shift+Z)"
+              title={tr('Újra (Ctrl+Y / Ctrl+Shift+Z)', 'Redo (Ctrl+Y / Ctrl+Shift+Z)')}
             >
               Redo ({future.length})
             </button>
@@ -1475,19 +1777,19 @@ export function App() {
               onClick={() => setAddModalOpen(true)}
               disabled={busy}
             >
-              + Állomás hozzáadása
+              {tr('+ Állomás hozzáadása', '+ Add station')}
             </button>
             <button
               type="button"
               className="btn"
               onClick={openStandaloneMyOnlineRadio}
               disabled={busy}
-              title="Önálló MyOnlineRadio numerikus ID kereső"
+              title={tr('Önálló MyOnlineRadio numerikus ID kereső', 'Standalone MyOnlineRadio numeric ID lookup')}
             >
-              MyOnlineRadio ID kereső
+              {tr('MyOnlineRadio ID kereső', 'MyOnlineRadio ID lookup')}
             </button>
             <button type="button" className="btn" onClick={handleAddRow} disabled={busy}>
-              + Üres sor
+              {tr('+ Üres sor', '+ Blank row')}
             </button>
             <button
               type="button"
@@ -1495,7 +1797,7 @@ export function App() {
               onClick={() => handleMoveSelected(-1)}
               disabled={selectedCount === 0 || busy}
             >
-              ↑ Kijelöltek fel
+              {tr('↑ Kijelöltek fel', '↑ Move up')}
             </button>
             <button
               type="button"
@@ -1503,7 +1805,7 @@ export function App() {
               onClick={() => handleMoveSelected(1)}
               disabled={selectedCount === 0 || busy}
             >
-              ↓ Kijelöltek le
+              {tr('↓ Kijelöltek le', '↓ Move down')}
             </button>
             <button
               type="button"
@@ -1511,19 +1813,19 @@ export function App() {
               onClick={handleDeleteSelected}
               disabled={selectedCount === 0 || busy}
             >
-              Kijelöltek törlése ({selectedCount})
+              {tr(`Kijelöltek törlése (${selectedCount})`, `Delete selected (${selectedCount})`)}
             </button>
           </div>
           <span className="muted small">
-            Összesen: {rows.length} / 512 · Kedvencek:{' '}
+            {tr('Összesen', 'Total')}: {rows.length} / 512 · {tr('Kedvencek', 'Favorites')}:{' '}
             <strong className={favoriteCount > MAX_FAVORITES ? 'text-danger' : ''}>
               {favoriteCount} / {MAX_FAVORITES}
             </strong>{' '}
-            · Kijelölve: {selectedCount}
+            · {tr('Kijelölve', 'Selected')}: {selectedCount}
           </span>
         </div>
 
-        <div className="toolbar toolbar-logo" aria-label="LOGO eszköztár">
+        <div className="toolbar toolbar-logo" aria-label={tr('LOGO eszköztár', 'LOGO toolbar')}>
           <div className="toolbar-group">
             <span className="logo-toolbar-title">LOGO</span>
             <button
@@ -1531,18 +1833,21 @@ export function App() {
               className="btn btn-sm btn-primary"
               onClick={() => void handleStartLogoSearch('missing')}
               disabled={logoJobRunning || logoStats.missing === 0}
-              title="Minden hiányzó állomáslogó keresése (Radio Browser + weboldal ikonok)"
+              title={tr(
+                'Minden hiányzó állomáslogó keresése (Radio Browser + weboldal ikonok)',
+                'Find logos for all stations missing one (Radio Browser + website icons)'
+              )}
             >
-              Hiányzó logók keresése ({logoStats.missing})
+              {tr(`Hiányzó logók keresése (${logoStats.missing})`, `Find all missing (${logoStats.missing})`)}
             </button>
             <button
               type="button"
               className="btn btn-sm"
               onClick={() => void handleStartLogoSearch('selected')}
               disabled={logoJobRunning || selectedCount === 0}
-              title="Logó keresése a kijelölt állomásokhoz"
+              title={tr('Logó keresése a kijelölt állomásokhoz', 'Find logos for selected stations')}
             >
-              Kijelöltek keresése ({selectedCount})
+              {tr(`Kijelöltek keresése (${selectedCount})`, `Find selected (${selectedCount})`)}
             </button>
             <button
               type="button"
@@ -1557,12 +1862,12 @@ export function App() {
                 className="btn btn-sm btn-danger"
                 onClick={() => void handleCancelLogoJob()}
               >
-                Megszakítás
+                {tr('Megszakítás', 'Cancel')}
               </button>
             )}
           </div>
           <span className="muted small">
-            Megvan: {logoStats.present} · Hiányzik: {logoStats.missing}
+            {tr('Megvan', 'Present')}: {logoStats.present} · {tr('Hiányzik', 'Missing')}: {logoStats.missing}
           </span>
         </div>
 
@@ -1571,17 +1876,23 @@ export function App() {
             <div className="logo-job-header">
               <div className="logo-job-summary">
                 <strong>
-                  Logókeresés ({logoJob.scope === 'missing' ? 'Hiányzók' : 'Kijelöltek'}):{' '}
+                  {tr('Logókeresés', 'Logo search')} (
+                  {logoJob.scope === 'missing'
+                    ? tr('Hiányzók', 'Missing')
+                    : tr('Kijelöltek', 'Selected')}
+                  ):{' '}
                   {logoJob.phase === 'running' || logoJob.phase === 'queued'
-                    ? 'Folyamatban…'
+                    ? tr('Folyamatban…', 'Running…')
                     : logoJob.phase === 'cancelled'
-                      ? 'Megszakítva'
-                      : 'Kész'}
+                      ? tr('Megszakítva', 'Cancelled')
+                      : tr('Kész', 'Completed')}
                 </strong>
                 <span className="muted small">
-                  {logoJob.done}/{logoJob.total} · Mentve: <strong>{logoJob.saved}</strong> ·
-                  Javaslat: <strong>{logoJob.suggested ?? 0}</strong> · Kihagyva:{' '}
-                  {logoJob.skipped} · Nincs találat: {logoJob.notFound} · Hiba: {logoJob.failed}
+                  {logoJob.done}/{logoJob.total} · {tr('Mentve', 'Saved')}:{' '}
+                  <strong>{logoJob.saved}</strong> · {tr('Javaslat', 'Suggested')}:{' '}
+                  <strong>{logoJob.suggested ?? 0}</strong> · {tr('Kihagyva', 'Skipped')}:{' '}
+                  {logoJob.skipped} · {tr('Nincs találat', 'Not found')}: {logoJob.notFound} ·{' '}
+                  {tr('Hiba', 'Failed')}: {logoJob.failed}
                 </span>
               </div>
               <div className="toolbar-group">
@@ -1590,7 +1901,9 @@ export function App() {
                   className="btn btn-sm"
                   onClick={() => setLogoJobExpanded((v) => !v)}
                 >
-                  {logoJobExpanded ? 'Részletek elrejtése' : 'Részletek'}
+                  {logoJobExpanded
+                    ? tr('Részletek elrejtése', 'Hide details')
+                    : tr('Részletek', 'Details')}
                 </button>
                 {!logoJobRunning && (
                   <button
@@ -1598,7 +1911,7 @@ export function App() {
                     className="btn btn-sm"
                     onClick={() => setLogoJob(null)}
                   >
-                    Bezárás
+                    {tr('Bezárás', 'Close')}
                   </button>
                 )}
               </div>
@@ -1615,22 +1928,25 @@ export function App() {
               <ul className="logo-job-results">
                 {logoJob.results.map((r, idx) => (
                   <li key={`${r.rowId ?? idx}-${r.name}`} className={`logo-job-row status-${r.status}`}>
-                    <span className="logo-job-name">{r.name || '(névtelen)'}</span>
+                    <span className="logo-job-name">{r.name || tr('(névtelen)', '(unnamed)')}</span>
                     <span className={`badge badge-logo-${r.status}`}>
                       {r.status === 'saved'
-                        ? 'Mentve'
+                        ? tr('Mentve', 'Saved')
                         : r.status === 'suggested'
-                          ? 'Javaslat'
+                          ? tr('Javaslat', 'Suggested')
                           : r.status === 'skipped'
-                            ? 'Kihagyva'
+                            ? tr('Kihagyva', 'Skipped')
                             : r.status === 'not_found'
-                              ? 'Nincs találat'
+                              ? tr('Nincs találat', 'Not found')
                               : r.status === 'failed'
-                                ? 'Hiba'
-                                : 'Folyamatban'}
+                                ? tr('Hiba', 'Failed')
+                                : tr('Folyamatban', 'Running')}
                     </span>
-                    <span className="muted small logo-job-msg" title={r.message || r.error || ''}>
-                      {r.message || r.error || ''}
+                    <span
+                      className="muted small logo-job-msg"
+                      title={translateLogoResultMessage(lang, r)}
+                    >
+                      {translateLogoResultMessage(lang, r)}
                     </span>
                     {r.status === 'suggested' && r.candidates && r.candidates.length > 0 && (
                       <button
@@ -1650,7 +1966,7 @@ export function App() {
                           });
                         }}
                       >
-                        Kiválasztás ({r.candidates.length})
+                        {tr(`Kiválasztás (${r.candidates.length})`, `Choose (${r.candidates.length})`)}
                       </button>
                     )}
                   </li>
@@ -1667,10 +1983,19 @@ export function App() {
           >
             <strong>
               {errorIssues.length > 0
-                ? `${errorIssues.length} validációs hiba`
-                : `${warningIssues.length} figyelmeztetés`}
+                ? tr(
+                    `${errorIssues.length} validációs hiba`,
+                    `${errorIssues.length} validation error(s)`
+                  )
+                : tr(
+                    `${warningIssues.length} figyelmeztetés`,
+                    `${warningIssues.length} warning(s)`
+                  )}
               {errorIssues.length > 0 && warningIssues.length > 0
-                ? ` · ${warningIssues.length} figyelmeztetés`
+                ? tr(
+                    ` · ${warningIssues.length} figyelmeztetés`,
+                    ` · ${warningIssues.length} warning(s)`
+                  )
                 : ''}
               :
             </strong>
@@ -1683,16 +2008,24 @@ export function App() {
                       className="issue-link"
                       onClick={() => scrollToIssue(issue)}
                     >
-                      {issue.row + 1}. sor ({issue.field}):
+                      {tr(
+                        `${issue.row + 1}. sor (${issue.field}):`,
+                        `Row ${issue.row + 1} (${issue.field}):`
+                      )}
                     </button>
                   ) : (
-                    <span className="issue-tag">Fájl:</span>
+                    <span className="issue-tag">{tr('Fájl:', 'File:')}</span>
                   )}{' '}
                   <span>{issue.message}</span>
                 </li>
               ))}
               {allIssues.length > 12 && (
-                <li className="muted small">…és további {allIssues.length - 12} bejegyzés.</li>
+                <li className="muted small">
+                  {tr(
+                    `…és további ${allIssues.length - 12} bejegyzés.`,
+                    `…and ${allIssues.length - 12} more issue(s).`
+                  )}
+                </li>
               )}
             </ul>
           </div>
@@ -1700,8 +2033,10 @@ export function App() {
 
         {rows.length === 0 ? (
           <p className="empty">
-            A lista jelenleg üres. Kattints a „+ Sor hozzáadása” gombra vagy nyiss meg egy FusionBeat
-            V3 fájlt az „Open” gombbal.
+            {tr(
+              'A lista jelenleg üres. Kattints a „+ Állomás hozzáadása” gombra vagy nyiss meg egy FusionBeat V3 fájlt a „Megnyitás” gombbal.',
+              'The list is currently empty. Click "+ Add station" or open a FusionBeat V3 file using "Open".'
+            )}
           </p>
         ) : (
           <div className="table-wrap">
@@ -1713,17 +2048,17 @@ export function App() {
                       type="checkbox"
                       checked={allSelected}
                       onChange={toggleSelectAll}
-                      aria-label="Összes sor kijelölése"
+                      aria-label={tr('Összes sor kijelölése', 'Select all rows')}
                     />
                   </th>
                   <th className="col-idx">#</th>
-                  <th className="col-logo">Logó</th>
-                  <th className="col-name">Név</th>
+                  <th className="col-logo">{tr('Logó', 'Logo')}</th>
+                  <th className="col-name">{tr('Név', 'Name')}</th>
                   <th className="col-url">Stream URL</th>
-                  <th className="col-fav">Kedv.</th>
-                  <th className="col-genre">Műfaj (EQ)</th>
+                  <th className="col-fav">{tr('Kedv.', 'Fav.')}</th>
+                  <th className="col-genre">{tr('Műfaj (EQ)', 'Genre (EQ)')}</th>
                   <th className="col-meta">META ID / URL</th>
-                  <th className="col-actions">Műveletek</th>
+                  <th className="col-actions">{tr('Műveletek', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1754,7 +2089,10 @@ export function App() {
                           type="checkbox"
                           checked={isSelected}
                           onChange={() => toggleSelectRow(row.id)}
-                          aria-label={`${idx + 1}. sor kijelölése`}
+                          aria-label={tr(
+                            `${idx + 1}. sor kijelölése`,
+                            `Select row ${idx + 1}`
+                          )}
                         />
                       </td>
                       <td className="col-idx mono">{idx + 1}</td>
@@ -1775,8 +2113,14 @@ export function App() {
                             }
                             title={
                               hasLogo
-                                ? `${logoInfo?.filename} (${logoInfo?.info?.size} B) – kattints a cseréhez`
-                                : 'Hiányzó logó – kattints a feltöltéshez vagy kereséshez'
+                                ? tr(
+                                    `${logoInfo?.filename} (${logoInfo?.info?.size} B) – kattints a cseréhez`,
+                                    `${logoInfo?.filename} (${logoInfo?.info?.size} B) - click to replace`
+                                  )
+                                : tr(
+                                    'Hiányzó logó – kattints a feltöltéshez vagy kereséshez',
+                                    'Missing logo - click to upload or search'
+                                  )
                             }
                           >
                             {hasLogo && logoInfo ? (
@@ -1786,15 +2130,20 @@ export function App() {
                                 className="logo-thumb-img"
                               />
                             ) : (
-                              <span className="logo-missing-label">Hiányzik</span>
+                              <span className="logo-missing-label">
+                                {tr('Hiányzik', 'Missing')}
+                              </span>
                             )}
                           </button>
                           {hasLogo && (
                             <button
                               type="button"
                               className="icon-btn icon-btn-danger logo-mini-del"
-                              title="Logó törlése"
-                              aria-label={`${row.name} logójának törlése`}
+                              title={tr('Logó törlése', 'Delete logo')}
+                              aria-label={tr(
+                                `${row.name} logójának törlése`,
+                                `Delete logo for ${row.name}`
+                              )}
                               onClick={() => void handleQuickDeleteLogo(row.name)}
                             >
                               ×
@@ -1808,14 +2157,17 @@ export function App() {
                           className={`cell-input ${nameErr ? 'input-invalid' : ''}`}
                           value={row.name}
                           onChange={(e) => handleFieldChange(row.id, 'name', e.target.value)}
-                          placeholder="Állomás neve"
+                          placeholder={tr('Állomás neve', 'Station name')}
                           maxLength={MAX_NAME_BYTES * 2}
-                          title={nameErr || 'Állomás neve (max. 95 bájt)'}
+                          title={nameErr || tr('Állomás neve (max. 95 bájt)', 'Station name (max 95 bytes)')}
                         />
                         {row.learnedGainTenthsDb !== undefined && (
                           <span
                             className="gain-badge mono"
-                            title="Firmware által tanult jelszint (6. oszlop, exportáláskor változatlanul megmarad)"
+                            title={tr(
+                              'Firmware által tanult jelszint (6. oszlop, exportáláskor változatlanul megmarad)',
+                              'Firmware learned gain (6th column, preserved unchanged on export)'
+                            )}
                           >
                             Gain: {formatGainDb(row.learnedGainTenthsDb)}
                           </span>
@@ -1829,7 +2181,7 @@ export function App() {
                           value={row.url}
                           onChange={(e) => handleFieldChange(row.id, 'url', e.target.value)}
                           placeholder="https://example.org/stream.mp3"
-                          title={urlErr || `Stream URL (max. ${MAX_URL_BYTES} ASCII karakter)`}
+                          title={urlErr || tr(`Stream URL (max. ${MAX_URL_BYTES} ASCII karakter)`, `Stream URL (max ${MAX_URL_BYTES} ASCII characters)`)}
                         />
                         {urlErr && <div className="field-error">{urlErr}</div>}
                       </td>
@@ -1839,8 +2191,16 @@ export function App() {
                           className={`fav-btn ${row.favorite ? 'fav-active' : ''}`}
                           onClick={() => handleFieldChange(row.id, 'favorite', !row.favorite)}
                           aria-pressed={row.favorite}
-                          aria-label={row.favorite ? 'Kedvenc eltávolítása' : 'Kedvencnek jelölés'}
-                          title={row.favorite ? 'Kedvenc (1)' : 'Nem kedvenc (0)'}
+                          aria-label={
+                            row.favorite
+                              ? tr('Kedvenc eltávolítása', 'Remove from favorites')
+                              : tr('Kedvencnek jelölés', 'Mark as favorite')
+                          }
+                          title={
+                            row.favorite
+                              ? tr('Kedvenc (1)', 'Favorite (1)')
+                              : tr('Nem kedvenc (0)', 'Not favorite (0)')
+                          }
                         >
                           {row.favorite ? '★' : '☆'}
                         </button>
@@ -1850,11 +2210,13 @@ export function App() {
                           className={`cell-input ${genreErr ? 'input-invalid' : ''}`}
                           value={row.genre}
                           onChange={(e) => handleFieldChange(row.id, 'genre', e.target.value)}
-                          title={genreErr || 'EQ műfaj profil'}
+                          title={genreErr || tr('EQ műfaj profil', 'EQ genre profile')}
                         >
-                          <option value="">(üres)</option>
+                          <option value="">{tr('(üres)', '(empty)')}</option>
                           {!genreIsKnown && row.genre !== '' && (
-                            <option value={row.genre}>{row.genre} (érvénytelen)</option>
+                            <option value={row.genre}>
+                              {row.genre} {tr('(érvénytelen)', '(invalid)')}
+                            </option>
                           )}
                           {EQUALIZER_GENRES.filter((g) => g !== '').map((genre) => (
                             <option key={genre} value={genre}>
@@ -1873,18 +2235,24 @@ export function App() {
                             onChange={(e) =>
                               handleFieldChange(row.id, 'metaSource', e.target.value)
                             }
-                            placeholder="Üres / 198 / https://.../status-json.xsl"
+                            placeholder={tr(
+                              'Üres / 198 / https://.../status-json.xsl',
+                              'Empty / 198 / https://.../status-json.xsl'
+                            )}
                             title={
                               metaErr ||
-                              'Üres: beágyazott ICY/Ogg · 1–9 számjegy: MyOnlineRadio ID · http(s) URL (max. 255 ASCII, %20, # és credentials nélkül)'
+                              tr(
+                                'Üres: beágyazott ICY/Ogg · 1–9 számjegy: MyOnlineRadio ID · http(s) URL (max. 255 ASCII, %20, # és credentials nélkül)',
+                                'Empty: embedded ICY/Ogg · 1-9 digits: MyOnlineRadio ID · http(s) URL (max 255 ASCII, %20, no # or credentials)'
+                              )
                             }
                           />
                           <button
                             type="button"
                             className="icon-btn mor-cell-btn"
                             onClick={() => openMyOnlineRadioForRow(row.id, row.name)}
-                            title="MyOnlineRadio ID keresése"
-                            aria-label="MyOnlineRadio ID keresése"
+                            title={tr('MyOnlineRadio ID keresése', 'Look up MyOnlineRadio ID')}
+                            aria-label={tr('MyOnlineRadio ID keresése', 'Look up MyOnlineRadio ID')}
                           >
                             ID
                           </button>
@@ -1898,8 +2266,8 @@ export function App() {
                             className="icon-btn"
                             onClick={() => handleMoveRow(idx, -1)}
                             disabled={idx === 0}
-                            title="Feljebb mozgatás"
-                            aria-label="Feljebb mozgatás"
+                            title={tr('Feljebb mozgatás', 'Move up')}
+                            aria-label={tr('Feljebb mozgatás', 'Move up')}
                           >
                             ↑
                           </button>
@@ -1908,8 +2276,8 @@ export function App() {
                             className="icon-btn"
                             onClick={() => handleMoveRow(idx, 1)}
                             disabled={idx === rows.length - 1}
-                            title="Lejjebb mozgatás"
-                            aria-label="Lejjebb mozgatás"
+                            title={tr('Lejjebb mozgatás', 'Move down')}
+                            aria-label={tr('Lejjebb mozgatás', 'Move down')}
                           >
                             ↓
                           </button>
@@ -1917,8 +2285,8 @@ export function App() {
                             type="button"
                             className="icon-btn icon-btn-danger"
                             onClick={() => handleDeleteRow(row.id)}
-                            title="Sor törlése"
-                            aria-label="Sor törlése"
+                            title={tr('Sor törlése', 'Delete row')}
+                            aria-label={tr('Sor törlése', 'Delete row')}
                           >
                             ✕
                           </button>
@@ -1950,7 +2318,7 @@ export function App() {
           setMorModal({
             open: true,
             initialQuery,
-            targetLabel: initialQuery || 'Manuális állomás',
+            targetLabel: initialQuery || tr('Manuális állomás', 'Manual station'),
             onSelectId: (id) => onPick(id),
           })
         }
@@ -1973,7 +2341,10 @@ export function App() {
           setLogoOptions(opts);
           setNotice({
             kind: 'success',
-            text: `Logo options mentve: ${opts.size}×${opts.size} px, ${opts.fit}, ${opts.colorMode}.`,
+            text: tr(
+              `Logo options mentve: ${opts.size}×${opts.size} px, ${opts.fit}, ${opts.colorMode}.`,
+              `Logo options saved: ${opts.size}×${opts.size} px, ${opts.fit}, ${opts.colorMode}.`
+            ),
           });
         }}
       />
@@ -1997,8 +2368,10 @@ export function App() {
       />
 
       <footer className="footer">
-        FusionBeat Web Station Manager · 2. Fázis (helyi staging szerkesztés + valós ESP32-S3
-        szinkronizálás, V3 + gain passthrough, META Manager, logókereső/konverter).
+        {tr(
+          'WebRadio Station Manager · Helyi tesztfájl + FusionBeat ESP32-S3 szinkronizálás (V3 + gain passthrough, META Manager, logókereső/konverter).',
+          'WebRadio Station Manager · Local test file + FusionBeat ESP32-S3 sync (V3 + gain passthrough, META Manager, logo finder/converter).'
+        )}
       </footer>
     </div>
   );

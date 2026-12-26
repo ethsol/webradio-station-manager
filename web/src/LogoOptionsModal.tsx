@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { previewLogo, saveLogoOptions, type LogoPreviewResponse } from './api';
+import { formatErrorWithLabel, LOGO_COLOR_LABELS, useI18n } from './i18n';
 import {
   DEFAULT_LOGO_OPTIONS,
-  LOGO_COLOR_MODE_LABELS,
   LOGO_SIZE_PRESETS,
   type LogoColorMode,
   type LogoFitMode,
@@ -48,7 +48,7 @@ async function createSampleLogoFile(): Promise<File> {
     ctx.fillText('RADIO', 128, 138);
   }
   const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Sample hiba'))), 'image/png');
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Sample generation error.'))), 'image/png');
   });
   return new File([blob], 'sample.png', { type: 'image/png' });
 }
@@ -65,6 +65,7 @@ export function LogoOptionsModal({
   onClose,
   onSaved,
 }: LogoOptionsModalProps) {
+  const { lang, tr } = useI18n();
   const [opts, setOpts] = useState<LogoOptions>(initialOptions);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,7 +119,9 @@ export function LogoOptionsModal({
         })
         .catch((err) => {
           if (cancelled) return;
-          setPreviewError(err instanceof Error ? err.message : 'Előnézet hiba.');
+          setPreviewError(
+            formatErrorWithLabel(lang, 'Előnézeti hiba', 'Preview error', err, 'Preview error.')
+          );
         })
         .finally(() => {
           if (!cancelled) setPreviewLoading(false);
@@ -156,7 +159,7 @@ export function LogoOptionsModal({
       onSaved(res.options);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Mentés sikertelen.');
+      setError(formatErrorWithLabel(lang, 'Mentési hiba', 'Save error', err, 'Save failed.'));
     } finally {
       setSaving(false);
     }
@@ -167,17 +170,22 @@ export function LogoOptionsModal({
       <div className="modal modal-wide">
         <div className="modal-header">
           <div>
-            <h2>Logo options – Képfeldolgozó beállítások</h2>
+            <h2>{tr('Logo options – Képfeldolgozó beállítások', 'Logo options - Image conversion settings')}</h2>
             <p className="muted">
-              FusionBeat firmware szabvány: PNG (<code>lodepng_decode32</code>), max. {maxDim}×
-              {maxDim} px, max. {formatBytes(maxBytes)}, <code>map.csv</code> TSV párosítás.
+              {tr('FusionBeat firmware szabvány: PNG (', 'FusionBeat firmware standard: PNG (')}
+              <code>lodepng_decode32</code>
+              {tr(
+                `), max. ${maxDim}×${maxDim} px, max. ${formatBytes(maxBytes)}, `,
+                `), max ${maxDim}×${maxDim} px, max ${formatBytes(maxBytes)}, `
+              )}
+              <code>map.csv</code> {tr('TSV párosítás.', 'TSV mapping.')}
             </p>
           </div>
           <button
             type="button"
             className="alert-close"
             onClick={onClose}
-            aria-label="Ablak bezárása"
+            aria-label={tr('Ablak bezárása', 'Close dialog')}
           >
             ×
           </button>
@@ -190,7 +198,8 @@ export function LogoOptionsModal({
             <div className="logo-options-form">
               <div className="form-field">
                 <label className="field-label" htmlFor="logo-size-input">
-                  Kimeneti méret: <strong>{opts.size}×{opts.size} px</strong> (firmware megjelenítés:{' '}
+                  {tr('Kimeneti méret: ', 'Output size: ')}
+                  <strong>{opts.size}×{opts.size} px</strong> ({tr('firmware megjelenítés: ', 'firmware display: ')}
                   {limits?.artworkDimension ?? 136}×{limits?.artworkDimension ?? 136} px)
                 </label>
                 <input
@@ -220,7 +229,7 @@ export function LogoOptionsModal({
 
               <div className="form-field">
                 <label className="field-label" htmlFor="logo-fit-select">
-                  Átméretezés / illesztés
+                  {tr('Átméretezés / illesztés', 'Resize / fit mode')}
                 </label>
                 <select
                   id="logo-fit-select"
@@ -230,15 +239,21 @@ export function LogoOptionsModal({
                     setOpts((prev) => ({ ...prev, fit: e.target.value as LogoFitMode }))
                   }
                 >
-                  <option value="contain">Arányos illesztés (contain – középre igazítva)</option>
-                  <option value="cover">Négyzet kitöltés (cover – szélek vágásával)</option>
-                  <option value="stretch">Pontos négyzetre nyújtás (stretch)</option>
+                  <option value="contain">
+                    {tr('Arányos illesztés (contain – középre igazítva)', 'Keep aspect ratio (contain - centered)')}
+                  </option>
+                  <option value="cover">
+                    {tr('Négyzet kitöltés (cover – szélek vágásával)', 'Fill square (cover - center crop)')}
+                  </option>
+                  <option value="stretch">
+                    {tr('Pontos négyzetre nyújtás (stretch)', 'Stretch to square (stretch)')}
+                  </option>
                 </select>
               </div>
 
               <div className="form-field">
                 <label className="field-label" htmlFor="logo-color-select">
-                  Színmélység / PNG formátum
+                  {tr('Színmélység / PNG formátum', 'Color depth / PNG format')}
                 </label>
                 <select
                   id="logo-color-select"
@@ -251,9 +266,9 @@ export function LogoOptionsModal({
                     }))
                   }
                 >
-                  {(Object.keys(LOGO_COLOR_MODE_LABELS) as LogoColorMode[]).map((mode) => (
+                  {(Object.keys(LOGO_COLOR_LABELS[lang]) as LogoColorMode[]).map((mode) => (
                     <option key={mode} value={mode}>
-                      {LOGO_COLOR_MODE_LABELS[mode]}
+                      {LOGO_COLOR_LABELS[lang][mode]}
                     </option>
                   ))}
                 </select>
@@ -261,10 +276,14 @@ export function LogoOptionsModal({
 
               <div className="form-field">
                 <label className="field-label" htmlFor="logo-quality-input">
-                  Minőség / tömörítés: <strong>{opts.quality}%</strong>
+                  {tr('Minőség / tömörítés: ', 'Quality / compression: ')}
+                  <strong>{opts.quality}%</strong>
                   <span className="muted small">
                     {' '}
-                    (70%+ esetén enyhe Floyd-Steinberg dithering fotókhoz)
+                    {tr(
+                      '(70%+ esetén enyhe Floyd-Steinberg dithering fotókhoz)',
+                      '(light Floyd-Steinberg dithering for photos at 70%+)'
+                    )}
                   </span>
                 </label>
                 <input
@@ -281,7 +300,7 @@ export function LogoOptionsModal({
               </div>
 
               <div className="form-field">
-                <span className="field-label">Háttér</span>
+                <span className="field-label">{tr('Háttér', 'Background')}</span>
                 <div className="logo-bg-row">
                   <label className="checkbox-inline">
                     <input
@@ -294,14 +313,14 @@ export function LogoOptionsModal({
                         }))
                       }
                     />
-                    Átlátszó háttér
+                    {tr('Átlátszó háttér', 'Transparent background')}
                   </label>
                   {opts.background !== '' && (
                     <div className="logo-color-picker">
                       <input
                         type="color"
                         value={opts.background}
-                        aria-label="Háttérszín"
+                        aria-label={tr('Háttérszín', 'Background color')}
                         onChange={(e) =>
                           setOpts((prev) => ({ ...prev, background: e.target.value }))
                         }
@@ -318,14 +337,14 @@ export function LogoOptionsModal({
                   className="btn btn-sm"
                   onClick={() => setOpts(DEFAULT_LOGO_OPTIONS)}
                 >
-                  Alapértelmezés (136px, 256 szín)
+                  {tr('Alapértelmezés (136px, 256 szín)', 'Default (136px, 256 colors)')}
                 </button>
               </div>
             </div>
 
             <div className="logo-preview-box">
               <div className="logo-preview-header">
-                <strong>Élő előnézet</strong>
+                <strong>{tr('Élő előnézet', 'Live preview')}</strong>
                 <div>
                   <input
                     ref={fileInputRef}
@@ -339,17 +358,17 @@ export function LogoOptionsModal({
                     className="btn btn-sm"
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    Tesztkép választása…
+                    {tr('Tesztkép választása…', 'Choose sample image…')}
                   </button>
                 </div>
               </div>
 
               <div className="logo-preview-compare">
                 <div className="logo-preview-card">
-                  <span className="small muted">Eredeti</span>
+                  <span className="small muted">{tr('Eredeti', 'Original')}</span>
                   <div className="logo-checker">
                     {sampleUrl ? (
-                      <img src={sampleUrl} alt="Eredeti minta" />
+                      <img src={sampleUrl} alt={tr('Eredeti minta', 'Original sample')} />
                     ) : (
                       <span className="muted small">…</span>
                     )}
@@ -357,11 +376,11 @@ export function LogoOptionsModal({
                 </div>
                 <div className="logo-preview-card">
                   <span className="small muted">
-                    Konvertált PNG {previewLoading ? '(…)' : ''}
+                    {tr('Konvertált PNG', 'Converted PNG')} {previewLoading ? '(…)' : ''}
                   </span>
                   <div className="logo-checker">
                     {previewUrl ? (
-                      <img src={previewUrl} alt="Konvertált előnézet" />
+                      <img src={previewUrl} alt={tr('Konvertált előnézet', 'Converted preview')} />
                     ) : (
                       <span className="muted small">…</span>
                     )}
@@ -374,23 +393,30 @@ export function LogoOptionsModal({
               {preview && (
                 <div className="logo-preview-stats">
                   <div>
-                    <span className="muted small">Méret:</span>{' '}
+                    <span className="muted small">{tr('Méret:', 'Size:')}</span>{' '}
                     <strong className="mono">
                       {preview.width}×{preview.height} px
                     </strong>
                     {preview.sourceSize && (
-                      <span className="muted small"> (forrás: {preview.sourceSize})</span>
+                      <span className="muted small">
+                        {' '}
+                        ({tr('forrás: ', 'source: ')}
+                        {preview.sourceSize})
+                      </span>
                     )}
                   </div>
                   <div>
-                    <span className="muted small">Formátum:</span>{' '}
+                    <span className="muted small">{tr('Formátum:', 'Format:')}</span>{' '}
                     <strong className="mono">{preview.colorMode}</strong>
                     {preview.paletteColors > 0 && (
-                      <span className="muted small"> ({preview.paletteColors} szín)</span>
+                      <span className="muted small">
+                        {' '}
+                        ({preview.paletteColors} {tr('szín', 'colors')})
+                      </span>
                     )}
                   </div>
                   <div>
-                    <span className="muted small">Fájlméret:</span>{' '}
+                    <span className="muted small">{tr('Fájlméret:', 'File size:')}</span>{' '}
                     <strong className="mono">
                       {formatBytes(preview.sizeBytes)} / {formatBytes(maxBytes)}
                     </strong>
@@ -403,7 +429,10 @@ export function LogoOptionsModal({
                   </div>
                   {preview.adjusted && (
                     <div className="field-warning">
-                      A kép a 256 KiB firmware limit miatt automatikusan tovább lett tömörítve.
+                      {tr(
+                        'A kép a 256 KiB firmware limit miatt automatikusan tovább lett tömörítve.',
+                        'Image was automatically compressed further to fit the 256 KiB firmware limit.'
+                      )}
                     </div>
                   )}
                 </div>
@@ -413,7 +442,7 @@ export function LogoOptionsModal({
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={onClose} disabled={saving}>
-              Mégse
+              {tr('Mégse', 'Cancel')}
             </button>
             <button
               type="button"
@@ -421,7 +450,7 @@ export function LogoOptionsModal({
               onClick={() => void handleSave()}
               disabled={saving}
             >
-              {saving ? 'Mentés…' : 'Beállítások mentése'}
+              {saving ? tr('Mentés…', 'Saving…') : tr('Beállítások mentése', 'Save options')}
             </button>
           </div>
         </div>

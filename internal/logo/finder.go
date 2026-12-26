@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"fusionbeat-web-manager/internal/meta"
+	"webradio-station-manager/internal/meta"
 )
 
 type rbLogoStation struct {
@@ -360,19 +360,19 @@ func scoreRadioBrowserItems(items []rbLogoStation, targetName, targetURL string,
 			switch {
 			case urlMatch:
 				score = 98
-				label = "Radio Browser (URL egyezés)"
+				label = "Radio Browser (URL match)"
 				exact = true
 			case fromByURL:
 				score = 94
-				label = "Radio Browser (URL egyezés)"
+				label = "Radio Browser (URL match)"
 				exact = true
 			case nameMatch:
 				score = 90
-				label = "Radio Browser (pontos névegyezés)"
+				label = "Radio Browser (exact name match)"
 				exact = true
 			case partialMatch:
 				score = 72
-				label = "Radio Browser (részleges névegyezés)"
+				label = "Radio Browser (partial name match)"
 			}
 			// Prefer PNG slightly over ICO when scores are close, without reordering priority tiers.
 			lowerFav := strings.ToLower(fav)
@@ -450,7 +450,7 @@ func (f *Finder) searchMyOnlineRadio(ctx context.Context, stationName, metaID st
 		idMatch := metaID != "" && st.ID == metaID
 		nameExact := st.ExactMatch || (normQuery != "" && foldMatchName(st.Name) == normQuery)
 		score := 68
-		label := "MyOnlineRadio állomáslogó"
+		label := "MyOnlineRadio station logo"
 		exact := false
 		switch {
 		case idMatch:
@@ -459,7 +459,7 @@ func (f *Finder) searchMyOnlineRadio(ctx context.Context, stationName, metaID st
 			exact = true
 		case nameExact:
 			score = 93
-			label = "MyOnlineRadio (pontos névegyezés)"
+			label = "MyOnlineRadio (exact name match)"
 			exact = true
 		}
 		out = append(out, Candidate{
@@ -610,10 +610,10 @@ func (f *Finder) searchImageFallback(ctx context.Context, stationName string) []
 			continue
 		}
 		score := 52
-		label := "Képkereső (Wikimedia)"
+		label := "Image search (Wikimedia)"
 		if hasLogoWord {
 			score = 60
-			label = "Képkereső (Wikimedia logó)"
+			label = "Image search (Wikimedia logo)"
 		}
 		out = append(out, Candidate{
 			URL:      candURL,
@@ -728,7 +728,7 @@ func ExtractHTMLIconsWithContext(htmlBody, baseURL, stationName, origHomepage st
 		case strings.Contains(rel, "apple-touch-icon"):
 			if generic {
 				score = 28
-				label = "HTML apple-touch-icon (általános)"
+				label = "HTML apple-touch-icon (generic)"
 			} else {
 				score = 46
 				label = "HTML apple-touch-icon"
@@ -739,7 +739,7 @@ func ExtractHTMLIconsWithContext(htmlBody, baseURL, stationName, origHomepage st
 		case strings.Contains(rel, "icon"):
 			if generic {
 				score = 20
-				label = "HTML favicon (általános)"
+				label = "HTML favicon (generic)"
 				if strings.HasSuffix(strings.ToLower(resolved), ".ico") {
 					score = 15
 				}
@@ -782,7 +782,7 @@ func ExtractHTMLIconsWithContext(htmlBody, baseURL, stationName, origHomepage st
 				label := "HTML og:image"
 				if generic {
 					score = 24
-					label = "HTML og:image (általános portálkép)"
+					label = "HTML og:image (generic portal image)"
 				}
 				out = append(out, Candidate{
 					URL:     resolved,
@@ -800,7 +800,7 @@ func ExtractHTMLIconsWithContext(htmlBody, baseURL, stationName, origHomepage st
 				label := "HTML twitter:image"
 				if generic {
 					score = 22
-					label = "HTML twitter:image (általános portálkép)"
+					label = "HTML twitter:image (generic portal image)"
 				}
 				out = append(out, Candidate{
 					URL:     resolved,

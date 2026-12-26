@@ -6,7 +6,8 @@ import {
   logoFileUrl,
   uploadStationLogo,
 } from './api';
-import type { LogoCandidate, LogoOptions, LogoSourceKind } from './types';
+import { formatErrorWithLabel, LOGO_SOURCE_LABELS, useI18n } from './i18n';
+import type { LogoCandidate, LogoOptions } from './types';
 
 interface StationLogoModalProps {
   open: boolean;
@@ -21,16 +22,6 @@ interface StationLogoModalProps {
   onClose: () => void;
   onChanged: (message: string) => void;
 }
-
-const SOURCE_LABELS: Record<LogoSourceKind, string> = {
-  radio_browser: 'Radio Browser',
-  myonlineradio: 'MyOnlineRadio',
-  image_search: 'Képkereső',
-  html_meta: 'Weboldal',
-  origin_icon: 'Hoszt ikon',
-  manual_url: 'Kézi URL',
-  upload: 'Feltöltés',
-};
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -50,6 +41,7 @@ export function StationLogoModal({
   onClose,
   onChanged,
 }: StationLogoModalProps) {
+  const { lang, tr } = useI18n();
   const [imageUrl, setImageUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,11 +68,16 @@ export function StationLogoModal({
     try {
       const res = await uploadStationLogo(stationName, file, options);
       onChanged(
-        `„${stationName}” logó feltöltve: ${res.filename} (${res.process.width}×${res.process.height}, ${formatBytes(res.process.sizeBytes)}).`
+        tr(
+          `„${stationName}” logó feltöltve: ${res.filename} (${res.process.width}×${res.process.height}, ${formatBytes(res.process.sizeBytes)}).`,
+          `"${stationName}" logo uploaded: ${res.filename} (${res.process.width}×${res.process.height}, ${formatBytes(res.process.sizeBytes)}).`
+        )
       );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Feltöltés sikertelen.');
+      setError(
+        formatErrorWithLabel(lang, 'Feltöltési hiba', 'Upload error', err, 'Upload failed.')
+      );
     } finally {
       setBusy(false);
     }
@@ -98,11 +95,22 @@ export function StationLogoModal({
     try {
       const res = await importStationLogoFromUrl(stationName, targetUrl, options);
       onChanged(
-        `„${stationName}” logó letöltve és konvertálva: ${res.filename} (${res.process.width}×${res.process.height}, ${formatBytes(res.process.sizeBytes)}).`
+        tr(
+          `„${stationName}” logó letöltve és konvertálva: ${res.filename} (${res.process.width}×${res.process.height}, ${formatBytes(res.process.sizeBytes)}).`,
+          `"${stationName}" logo downloaded and converted: ${res.filename} (${res.process.width}×${res.process.height}, ${formatBytes(res.process.sizeBytes)}).`
+        )
       );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'URL letöltés sikertelen.');
+      setError(
+        formatErrorWithLabel(
+          lang,
+          'Letöltési hiba',
+          'Download error',
+          err,
+          'URL download failed.'
+        )
+      );
     } finally {
       setBusy(false);
     }
@@ -113,10 +121,17 @@ export function StationLogoModal({
     setError(null);
     try {
       const res = await deleteStationLogo(stationName);
-      onChanged(`„${stationName}” logó eltávolítva (${res.removedFilename}).`);
+      onChanged(
+        tr(
+          `„${stationName}” logó eltávolítva (${res.removedFilename}).`,
+          `"${stationName}" logo removed (${res.removedFilename}).`
+        )
+      );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Törlés sikertelen.');
+      setError(
+        formatErrorWithLabel(lang, 'Törlési hiba', 'Delete error', err, 'Delete failed.')
+      );
     } finally {
       setBusy(false);
     }
@@ -129,7 +144,9 @@ export function StationLogoModal({
       const res = await fetchLogoCandidates(stationName, streamUrl, metaSource);
       setCandidates(res.candidates ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Keresés sikertelen.');
+      setError(
+        formatErrorWithLabel(lang, 'Keresési hiba', 'Search error', err, 'Search failed.')
+      );
     } finally {
       setFinding(false);
     }
@@ -140,22 +157,25 @@ export function StationLogoModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Állomáslogó kezelése"
+      aria-label={tr('Állomáslogó kezelése', 'Manage station logo')}
     >
       <div className="modal">
         <div className="modal-header">
           <div>
-            <h2>Állomáslogó: {stationName || '(névtelen)'}</h2>
+            <h2>
+              {tr('Állomáslogó', 'Station logo')}: {stationName || tr('(névtelen)', '(unnamed)')}
+            </h2>
             <p className="muted small">
-              Aktív konverzió: {options.size}×{options.size} px · {options.fit} ·{' '}
-              {options.colorMode} · {options.background ? options.background : 'átlátszó'}
+              {tr('Aktív konverzió', 'Active conversion')}: {options.size}×{options.size} px ·{' '}
+              {options.fit} · {options.colorMode} ·{' '}
+              {options.background ? options.background : tr('átlátszó', 'transparent')}
             </p>
           </div>
           <button
             type="button"
             className="alert-close"
             onClick={onClose}
-            aria-label="Ablak bezárása"
+            aria-label={tr('Ablak bezárása', 'Close dialog')}
           >
             ×
           </button>
@@ -172,22 +192,30 @@ export function StationLogoModal({
                   alt={stationName}
                 />
               ) : (
-                <span className="muted small">Nincs</span>
+                <span className="muted small">{tr('Nincs', 'None')}</span>
               )}
             </div>
             <div className="logo-current-info">
               {currentFilename ? (
                 <>
                   <div>
-                    <span className="muted small">Fájlnév: </span>
+                    <span className="muted small">{tr('Fájlnév: ', 'Filename: ')}</span>
                     <code className="mono">{currentFilename}</code>
                   </div>
                   {typeof currentSize === 'number' && (
-                    <div className="muted small">Méret: {formatBytes(currentSize)}</div>
+                    <div className="muted small">
+                      {tr('Méret: ', 'Size: ')}
+                      {formatBytes(currentSize)}
+                    </div>
                   )}
                 </>
               ) : (
-                <div className="muted">Ehhez az állomáshoz még nincs mentett logó.</div>
+                <div className="muted">
+                  {tr(
+                    'Ehhez az állomáshoz még nincs mentett logó.',
+                    'No logo saved for this station yet.'
+                  )}
+                </div>
               )}
               <div className="logo-current-actions">
                 <input
@@ -203,7 +231,7 @@ export function StationLogoModal({
                   disabled={busy || !stationName.trim()}
                   onClick={() => fileRef.current?.click()}
                 >
-                  Helyi kép feltöltése…
+                  {tr('Helyi kép feltöltése…', 'Upload local image…')}
                 </button>
                 <button
                   type="button"
@@ -211,7 +239,7 @@ export function StationLogoModal({
                   disabled={busy || finding || !stationName.trim()}
                   onClick={() => void handleFindCandidates()}
                 >
-                  {finding ? 'Keresés…' : 'Jelöltek keresése'}
+                  {finding ? tr('Keresés…', 'Searching…') : tr('Jelöltek keresése', 'Find candidates')}
                 </button>
                 {currentFilename && (
                   <button
@@ -220,19 +248,22 @@ export function StationLogoModal({
                     disabled={busy}
                     onClick={() => void handleDelete()}
                   >
-                    Törlés
+                    {tr('Törlés', 'Delete')}
                   </button>
                 )}
               </div>
               <span className="muted small">
-                Támogatott formátumok: PNG, JPEG, WebP (böngészőben konvertálva), GIF, ICO.
+                {tr(
+                  'Támogatott formátumok: PNG, JPEG, WebP (böngészőben konvertálva), GIF, ICO.',
+                  'Supported formats: PNG, JPEG, WebP (converted in browser), GIF, ICO.'
+                )}
               </span>
             </div>
           </div>
 
           <form className="logo-url-form" onSubmit={(e) => void handleUrlSubmit(e)}>
             <label className="field-label" htmlFor="logo-manual-url">
-              Kézi kép URL letöltése és konvertálása
+              {tr('Kézi kép URL letöltése és konvertálása', 'Download and convert from manual image URL')}
             </label>
             <div className="logo-url-row">
               <input
@@ -249,16 +280,23 @@ export function StationLogoModal({
                 className="btn btn-primary"
                 disabled={busy || !imageUrl.trim() || !stationName.trim()}
               >
-                {busy ? 'Feldolgozás…' : 'Letöltés'}
+                {busy ? tr('Feldolgozás…', 'Processing…') : tr('Letöltés', 'Download')}
               </button>
             </div>
           </form>
 
           {candidates !== null && (
             <div className="logo-candidates-box">
-              <strong>Talált jelöltek ({candidates.length})</strong>
+              <strong>
+                {tr(`Talált jelöltek (${candidates.length})`, `Found candidates (${candidates.length})`)}
+              </strong>
               {candidates.length === 0 ? (
-                <p className="muted small">Nem található logójelölt ehhez az állomáshoz.</p>
+                <p className="muted small">
+                  {tr(
+                    'Nem található logójelölt ehhez az állomáshoz.',
+                    'No logo candidates found for this station.'
+                  )}
+                </p>
               ) : (
                 <ul className="logo-candidates-list">
                   {candidates.map((cand) => (
@@ -276,11 +314,13 @@ export function StationLogoModal({
                         <div className="small">
                           <strong>{cand.label}</strong>{' '}
                           <span className="pill pill-source">
-                            {SOURCE_LABELS[cand.source] ?? cand.source}
+                            {LOGO_SOURCE_LABELS[lang][cand.source] ?? cand.source}
                           </span>{' '}
-                          {cand.matchExact && <span className="pill pill-ok">Pontos</span>}{' '}
+                          {cand.matchExact && (
+                            <span className="pill pill-ok">{tr('Pontos', 'Exact')}</span>
+                          )}{' '}
                           {cand.generic && (
-                            <span className="pill pill-generic">Általános</span>
+                            <span className="pill pill-generic">{tr('Általános', 'Generic')}</span>
                           )}
                           <span className="muted"> · {cand.score} pt</span>
                           {cand.sizeHint ? (
@@ -295,7 +335,7 @@ export function StationLogoModal({
                         disabled={busy}
                         onClick={() => void importFromUrl(cand.url)}
                       >
-                        Használat
+                        {tr('Használat', 'Use')}
                       </button>
                     </li>
                   ))}
@@ -306,7 +346,7 @@ export function StationLogoModal({
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={onClose} disabled={busy}>
-              Bezárás
+              {tr('Bezárás', 'Close')}
             </button>
           </div>
         </div>

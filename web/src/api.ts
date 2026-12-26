@@ -1,6 +1,7 @@
 import type {
   AppSettingsResponse,
   HealthResponse,
+  Language,
   LogoCandidate,
   LogoJobSnapshot,
   LogoMapResponse,
@@ -47,7 +48,7 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
 }
 
 const BACKEND_UNREACHABLE_MESSAGE =
-  'A helyi backend szerver nem érhető el vagy megszakadt a kapcsolat.';
+  'Local backend server is unreachable or the connection was lost.';
 
 function isNetworkFetchError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
@@ -89,11 +90,22 @@ export function fetchSettings(): Promise<AppSettingsResponse> {
   return fetchJson<AppSettingsResponse>('/api/settings');
 }
 
-export function saveSettings(radioMode: RadioMode, radioIp: string): Promise<AppSettingsResponse> {
+export function saveSettings(
+  radioMode: RadioMode,
+  radioIp: string,
+  language?: Language
+): Promise<AppSettingsResponse> {
+  const payload: { radioMode: RadioMode; radioIp: string; language?: Language } = {
+    radioMode,
+    radioIp,
+  };
+  if (language) {
+    payload.language = language;
+  }
   return fetchJson<AppSettingsResponse>('/api/settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ radioMode, radioIp }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -107,7 +119,7 @@ export function testRadioConnection(radioIp: string): Promise<RadioStatus> {
 
 export function startRadioRead(
   radioIp?: string
-): Promise<SyncJobSnapshot | { mode: 'mock'; stations: Station[]; count: number }> {
+): Promise<SyncJobSnapshot | { mode: 'local' | 'mock'; stations: Station[]; count: number }> {
   return fetchJson('/api/radio/read', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -118,7 +130,7 @@ export function startRadioRead(
 export function startRadioWrite(
   stations: Station[],
   radioIp?: string
-): Promise<SyncJobSnapshot | { mode: 'mock'; stations: Station[]; count: number }> {
+): Promise<SyncJobSnapshot | { mode: 'local' | 'mock'; stations: Station[]; count: number }> {
   return fetchJson('/api/radio/write', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -313,11 +325,11 @@ export async function prepareLogoFileForUpload(file: File): Promise<File> {
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas nem elérhető a WebP átalakításhoz.');
+    if (!ctx) throw new Error('Canvas is unavailable for WebP conversion.');
     ctx.drawImage(bitmap, 0, 0);
     const pngBlob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('WebP → PNG konverzió sikertelen.'))),
+        (b) => (b ? resolve(b) : reject(new Error('WebP to PNG conversion failed.'))),
         'image/png'
       );
     });

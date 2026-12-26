@@ -84,20 +84,20 @@ type Esp32RadioClient struct {
 func NormalizeBaseURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", errors.New("a rádió IP-címe vagy URL-je üres")
+		return "", errors.New("radio IP address or URL is empty")
 	}
 	if !strings.Contains(s, "://") {
 		s = "http://" + s
 	}
 	parsed, err := url.Parse(s)
 	if err != nil {
-		return "", fmt.Errorf("érvénytelen rádió cím: %w", err)
+		return "", fmt.Errorf("invalid radio address: %w", err)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", fmt.Errorf("csak http:// vagy https:// cím használható (%q)", raw)
+		return "", fmt.Errorf("only http:// or https:// addresses are allowed (%q)", raw)
 	}
 	if parsed.Host == "" || parsed.Hostname() == "" {
-		return "", fmt.Errorf("hiányzó hosztnév a rádió címében (%q)", raw)
+		return "", fmt.Errorf("missing hostname in radio address (%q)", raw)
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	parsed.RawQuery = ""
@@ -215,7 +215,7 @@ func (c *Esp32RadioClient) EndSession(ctx context.Context) error {
 
 func (c *Esp32RadioClient) postSessionAction(ctx context.Context, action string) error {
 	if action != "begin" && action != "end" {
-		return fmt.Errorf("%w: érvénytelen station-manager művelet: %q", ErrBadRequest, action)
+		return fmt.Errorf("%w: invalid station-manager action: %q", ErrBadRequest, action)
 	}
 	resp, body, err := c.do(ctx, http.MethodPost, "/api/station-manager", []byte(action), map[string]string{
 		headerManager:  "1",
@@ -234,7 +234,7 @@ func (c *Esp32RadioClient) postSessionAction(ctx context.Context, action string)
 // executes fn, and ALWAYS sends EndSession even if fn fails or ctx is canceled.
 func (c *Esp32RadioClient) runWithSession(ctx context.Context, fn func() error) error {
 	if err := c.BeginSession(ctx); err != nil {
-		return fmt.Errorf("munkamenet indítása sikertelen: %w", err)
+		return fmt.Errorf("failed to start session: %w", err)
 	}
 
 	stopRefresh := make(chan struct{})
@@ -264,7 +264,7 @@ func (c *Esp32RadioClient) runWithSession(ctx context.Context, fn func() error) 
 		defer cancel()
 		endErr := c.EndSession(endCtx)
 		if fnErr == nil && endErr != nil {
-			fnErr = fmt.Errorf("munkamenet lezárása sikertelen: %w", endErr)
+			fnErr = fmt.Errorf("failed to end session: %w", endErr)
 		}
 	}()
 
@@ -283,7 +283,7 @@ func (c *Esp32RadioClient) GetPlayer(ctx context.Context) (PlayerState, error) {
 	}
 	var state PlayerState
 	if err := json.Unmarshal(body, &state); err != nil {
-		return PlayerState{}, fmt.Errorf("hibás /api/player JSON válasz: %w", err)
+		return PlayerState{}, fmt.Errorf("invalid /api/player JSON response: %w", err)
 	}
 	return state, nil
 }
@@ -359,7 +359,7 @@ func (c *Esp32RadioClient) Status(ctx context.Context) (Status, error) {
 	player, err := c.GetPlayer(ctx)
 	if err != nil {
 		return Status{
-			Mode:      "esp32",
+			Mode:      ModeFusionBeat,
 			Target:    c.baseURL,
 			Connected: false,
 			UpdatedAt: time.Now().UTC(),
@@ -379,7 +379,7 @@ func (c *Esp32RadioClient) Status(ctx context.Context) (Status, error) {
 	paused := player.Paused
 	mgr := player.StationManager
 	return Status{
-		Mode:             "esp32",
+		Mode:             ModeFusionBeat,
 		Target:           c.baseURL,
 		Connected:        true,
 		StationCount:     player.Count,
@@ -467,13 +467,13 @@ func (c *Esp32RadioClient) WriteLogo(ctx context.Context, name string, data []by
 	}
 	isMap := name == Esp32MapFilename
 	if !isMap && len(data) == 0 {
-		return fmt.Errorf("%w: a PNG logó fájl üres (%s)", ErrBadRequest, name)
+		return fmt.Errorf("%w: PNG logo file is empty (%s)", ErrBadRequest, name)
 	}
 	if len(data) > MaxEsp32LogoBytes {
-		return fmt.Errorf("%w: a(z) %s mérete (%d B) meghaladja a 256 KiB korlátot", ErrPayloadTooLarge, name, len(data))
+		return fmt.Errorf("%w: %s size (%d B) exceeds the 256 KiB limit", ErrPayloadTooLarge, name, len(data))
 	}
 	if !isMap && !bytes.HasPrefix(data, pngMagicSignature) {
-		return fmt.Errorf("%w: a(z) %s nem érvényes PNG fájl", ErrBadRequest, name)
+		return fmt.Errorf("%w: %s is not a valid PNG file", ErrBadRequest, name)
 	}
 	contentType := "image/png"
 	if isMap {
@@ -500,7 +500,7 @@ func (c *Esp32RadioClient) DeleteLogo(ctx context.Context, name string) error {
 		return fmt.Errorf("%w: %q", ErrInvalidName, name)
 	}
 	if IsProtectedLogoName(name) {
-		return fmt.Errorf("%w: védett fájl nem törölhető (%s)", ErrForbidden, name)
+		return fmt.Errorf("%w: protected file cannot be deleted (%s)", ErrForbidden, name)
 	}
 	endpoint := "/api/station-logo?name=" + url.QueryEscape(name)
 	resp, body, err := c.do(ctx, http.MethodDelete, endpoint, nil, map[string]string{
@@ -523,7 +523,7 @@ func (c *Esp32RadioClient) PullToStaging(
 	progress func(SyncProgress),
 ) (SyncResult, error) {
 	if staging == nil {
-		return SyncResult{}, errors.New("staging tároló nincs megadva")
+		return SyncResult{}, errors.New("staging storage is not configured")
 	}
 	emit := func(p SyncProgress) {
 		if progress != nil {
@@ -535,24 +535,24 @@ func (c *Esp32RadioClient) PullToStaging(
 	result.Operation = "read"
 
 	err := c.runWithSession(ctx, func() error {
-		emit(SyncProgress{Operation: "read", Step: "player", Message: "Rádió állapot lekérdezése...", Percent: 5})
+		emit(SyncProgress{Operation: "read", Step: "player", Message: "Querying radio status...", Percent: 5})
 		player, _ := c.GetPlayer(ctx)
 		if player.Ready || player.StationName != "" || player.Count > 0 || player.PlaylistRevision > 0 {
 			p := player
 			result.Player = &p
 		}
 
-		emit(SyncProgress{Operation: "read", Step: "playlist", Message: "Állomáslista letöltése (V3 + gain)...", Percent: 15})
+		emit(SyncProgress{Operation: "read", Step: "playlist", Message: "Downloading station list (V3 + gain)...", Percent: 15})
 		stations, err := c.ReadStations(ctx)
 		if err != nil {
-			return fmt.Errorf("állomáslista beolvasása sikertelen: %w", err)
+			return fmt.Errorf("failed to read station list: %w", err)
 		}
 		result.StationCount = len(stations)
 
-		emit(SyncProgress{Operation: "read", Step: "list", Message: "Logólista és tárhely lekérdezése...", Percent: 25})
+		emit(SyncProgress{Operation: "read", Step: "list", Message: "Querying logo list and storage...", Percent: 25})
 		remoteLogos, storage, err := c.ListLogosWithStorage(ctx)
 		if err != nil {
-			return fmt.Errorf("logólista lekérdezése sikertelen: %w", err)
+			return fmt.Errorf("failed to list logos: %w", err)
 		}
 		result.Storage = storage
 
@@ -582,7 +582,7 @@ func (c *Esp32RadioClient) PullToStaging(
 			emit(SyncProgress{
 				Operation: "read",
 				Step:      "map",
-				Message:   "map.csv letöltése...",
+				Message:   "Downloading map.csv...",
 				Current:   stepIdx,
 				Total:     totalItems,
 				Percent:   calcPercent(25, 90, stepIdx, max(1, totalItems)),
@@ -590,7 +590,7 @@ func (c *Esp32RadioClient) PullToStaging(
 			mapBytes, _, err := c.ReadLogo(ctx, Esp32MapFilename)
 			if err != nil {
 				if !errors.Is(err, ErrNotFound) {
-					return fmt.Errorf("map.csv letöltése sikertelen: %w", err)
+					return fmt.Errorf("failed to download map.csv: %w", err)
 				}
 			} else {
 				downloadedFiles[Esp32MapFilename] = mapBytes
@@ -617,8 +617,9 @@ func (c *Esp32RadioClient) PullToStaging(
 					newManifest[info.Name] = prev
 					emit(SyncProgress{
 						Operation: "read",
-						Step:      "logos",
-						Message:   fmt.Sprintf("Logó naprakész: %s (%d/%d)", info.Name, stepIdx, totalItems),
+						Step:      "logo-up-to-date",
+						Message:   fmt.Sprintf("Logo up to date: %s (%d/%d)", info.Name, stepIdx, totalItems),
+						Params:    map[string]string{"filename": info.Name},
 						Current:   stepIdx,
 						Total:     totalItems,
 						Percent:   pct,
@@ -630,7 +631,8 @@ func (c *Esp32RadioClient) PullToStaging(
 			emit(SyncProgress{
 				Operation: "read",
 				Step:      "logos",
-				Message:   fmt.Sprintf("Logó letöltése: %s (%d/%d)", info.Name, stepIdx, totalItems),
+				Message:   fmt.Sprintf("Downloading logo: %s (%d/%d)", info.Name, stepIdx, totalItems),
+				Params:    map[string]string{"filename": info.Name},
 				Current:   stepIdx,
 				Total:     totalItems,
 				Percent:   pct,
@@ -640,7 +642,7 @@ func (c *Esp32RadioClient) PullToStaging(
 				if errors.Is(err, ErrNotFound) {
 					continue
 				}
-				return fmt.Errorf("logó letöltése sikertelen (%s): %w", info.Name, err)
+				return fmt.Errorf("failed to download logo (%s): %w", info.Name, err)
 			}
 			downloadedFiles[info.Name] = data
 			result.Downloaded++
@@ -651,13 +653,13 @@ func (c *Esp32RadioClient) PullToStaging(
 		}
 
 		// Commit downloaded playlist and logos to local staging only after all reads succeed.
-		emit(SyncProgress{Operation: "read", Step: "commit", Message: "Mentés a helyi munkaterületre...", Percent: 95})
+		emit(SyncProgress{Operation: "read", Step: "commit", Message: "Saving to local staging workspace...", Percent: 95})
 		if err := staging.WriteStations(ctx, stations); err != nil {
-			return fmt.Errorf("helyi lista mentése sikertelen: %w", err)
+			return fmt.Errorf("failed to save local station list: %w", err)
 		}
 		for name, data := range downloadedFiles {
 			if err := staging.WriteLogo(ctx, name, data); err != nil {
-				return fmt.Errorf("helyi logó mentése sikertelen (%s): %w", name, err)
+				return fmt.Errorf("failed to save local logo (%s): %w", name, err)
 			}
 		}
 		// Remove stale staging logos that no longer exist on the radio.
@@ -675,7 +677,7 @@ func (c *Esp32RadioClient) PullToStaging(
 		_ = saveSyncManifest(staging.dir, newManifest)
 		result.LogoCount = len(pngList)
 		result.SyncedAt = time.Now().UTC()
-		emit(SyncProgress{Operation: "read", Step: "done", Message: "Beolvasás kész.", Current: totalItems, Total: totalItems, Percent: 100})
+		emit(SyncProgress{Operation: "read", Step: "done", Message: "Read complete.", Current: totalItems, Total: totalItems, Percent: 100})
 		return nil
 	})
 	return result, err
@@ -696,7 +698,7 @@ func (c *Esp32RadioClient) PushFromStaging(
 	progress func(SyncProgress),
 ) (SyncResult, error) {
 	if staging == nil {
-		return SyncResult{}, errors.New("staging tároló nincs megadva")
+		return SyncResult{}, errors.New("staging storage is not configured")
 	}
 	emit := func(p SyncProgress) {
 		if progress != nil {
@@ -708,7 +710,7 @@ func (c *Esp32RadioClient) PushFromStaging(
 	result.Operation = "write"
 
 	// --- Pre-flight validation (before pausing radio playback!) ---
-	emit(SyncProgress{Operation: "write", Step: "validate", Message: "Előzetes ellenőrzés (lista, kedvencek, méret)...", Percent: 5})
+	emit(SyncProgress{Operation: "write", Step: "validate", Message: "Pre-flight validation (list, favorites, size)...", Percent: 5})
 	playlistPayload, err := BuildValidatedPlaylistV3(stations)
 	if err != nil {
 		return result, err
@@ -721,17 +723,17 @@ func (c *Esp32RadioClient) PushFromStaging(
 		if errors.Is(mapErr, ErrNotFound) {
 			mapBytes = []byte{}
 		} else {
-			return result, fmt.Errorf("helyi map.csv olvasása sikertelen: %w", mapErr)
+			return result, fmt.Errorf("failed to read local map.csv: %w", mapErr)
 		}
 	}
 	if len(mapBytes) > MaxEsp32LogoBytes {
-		return result, fmt.Errorf("%w: a map.csv mérete (%d B) meghaladja a 256 KiB korlátot", ErrPayloadTooLarge, len(mapBytes))
+		return result, fmt.Errorf("%w: map.csv size (%d B) exceeds the 256 KiB limit", ErrPayloadTooLarge, len(mapBytes))
 	}
 
 	referencedPNGs := extractMapFilenames(mapBytes)
 	localLogos, err := staging.ListLogos(ctx)
 	if err != nil {
-		return result, fmt.Errorf("helyi logólista olvasása sikertelen: %w", err)
+		return result, fmt.Errorf("failed to list local logos: %w", err)
 	}
 	localPNGData := make(map[string][]byte)
 	for _, info := range localLogos {
@@ -746,17 +748,17 @@ func (c *Esp32RadioClient) PushFromStaging(
 			continue
 		}
 		if !IsValidEsp32LogoName(info.Name) {
-			return result, fmt.Errorf("%w: érvénytelen ESP32 logó fájlnév (%s)", ErrInvalidName, info.Name)
+			return result, fmt.Errorf("%w: invalid ESP32 logo filename (%s)", ErrInvalidName, info.Name)
 		}
 		data, _, err := staging.ReadLogo(ctx, info.Name)
 		if err != nil {
-			return result, fmt.Errorf("helyi logó olvasása sikertelen (%s): %w", info.Name, err)
+			return result, fmt.Errorf("failed to read local logo (%s): %w", info.Name, err)
 		}
 		if len(data) == 0 || len(data) > MaxEsp32LogoBytes {
-			return result, fmt.Errorf("%w: a(z) %s mérete (%d B) kívül esik az 1..256 KiB határon", ErrPayloadTooLarge, info.Name, len(data))
+			return result, fmt.Errorf("%w: %s size (%d B) is outside the 1..256 KiB limit", ErrPayloadTooLarge, info.Name, len(data))
 		}
 		if !bytes.HasPrefix(data, pngMagicSignature) {
-			return result, fmt.Errorf("%w: a(z) %s nem érvényes PNG fájl", ErrBadRequest, info.Name)
+			return result, fmt.Errorf("%w: %s is not a valid PNG file", ErrBadRequest, info.Name)
 		}
 		localPNGData[info.Name] = data
 	}
@@ -776,16 +778,16 @@ func (c *Esp32RadioClient) PushFromStaging(
 				}
 			}
 			if !found {
-				return result, fmt.Errorf("%w: a map.csv által hivatkozott logó hiányzik a helyi tárolóból: %s", ErrNotFound, refName)
+				return result, fmt.Errorf("%w: logo referenced by map.csv is missing from local storage: %s", ErrNotFound, refName)
 			}
 		}
 	}
 
 	// Check current radio files & LittleFS storage BEFORE starting the modal session.
-	emit(SyncProgress{Operation: "write", Step: "check-storage", Message: "Rádió LittleFS tárhely ellenőrzése...", Percent: 10})
+	emit(SyncProgress{Operation: "write", Step: "check-storage", Message: "Checking radio LittleFS storage...", Percent: 10})
 	remoteLogos, storage, err := c.ListLogosWithStorage(ctx)
 	if err != nil {
-		return result, fmt.Errorf("rádió tárhelyének ellenőrzése sikertelen: %w", err)
+		return result, fmt.Errorf("failed to check radio storage: %w", err)
 	}
 	result.Storage = storage
 
@@ -865,13 +867,14 @@ func (c *Esp32RadioClient) PushFromStaging(
 			emit(SyncProgress{
 				Operation: "write",
 				Step:      "delete",
-				Message:   fmt.Sprintf("Árva logó törlése: %s (%d/%d)", orph.Name, stepIdx, totalSteps),
+				Message:   fmt.Sprintf("Deleting orphan logo: %s (%d/%d)", orph.Name, stepIdx, totalSteps),
+				Params:    map[string]string{"filename": orph.Name},
 				Current:   stepIdx,
 				Total:     totalSteps,
 				Percent:   calcPercent(15, 95, stepIdx, max(1, totalSteps)),
 			})
 			if err := c.DeleteLogo(ctx, orph.Name); err != nil && !errors.Is(err, ErrNotFound) {
-				return fmt.Errorf("árva logó törlése sikertelen (%s): %w", orph.Name, err)
+				return fmt.Errorf("failed to delete orphan logo (%s): %w", orph.Name, err)
 			}
 			result.Deleted++
 		}
@@ -886,13 +889,14 @@ func (c *Esp32RadioClient) PushFromStaging(
 			emit(SyncProgress{
 				Operation: "write",
 				Step:      "upload-logo",
-				Message:   fmt.Sprintf("Logó feltöltése: %s (%d/%d)", name, stepIdx, totalSteps),
+				Message:   fmt.Sprintf("Uploading logo: %s (%d/%d)", name, stepIdx, totalSteps),
+				Params:    map[string]string{"filename": name},
 				Current:   stepIdx,
 				Total:     totalSteps,
 				Percent:   calcPercent(15, 95, stepIdx, max(1, totalSteps)),
 			})
 			if err := c.WriteLogo(ctx, name, data); err != nil {
-				return fmt.Errorf("logó feltöltése sikertelen (%s): %w", name, err)
+				return fmt.Errorf("failed to upload logo (%s): %w", name, err)
 			}
 			result.Uploaded++
 			newManifest[name] = manifestEntry{
@@ -907,13 +911,13 @@ func (c *Esp32RadioClient) PushFromStaging(
 		emit(SyncProgress{
 			Operation: "write",
 			Step:      "upload-map",
-			Message:   "map.csv feltöltése (logók újratöltésének indítása)...",
+			Message:   "Uploading map.csv (triggering logo reload)...",
 			Current:   stepIdx,
 			Total:     totalSteps,
 			Percent:   calcPercent(15, 95, stepIdx, max(1, totalSteps)),
 		})
 		if err := c.WriteLogo(ctx, Esp32MapFilename, mapBytes); err != nil {
-			return fmt.Errorf("map.csv feltöltése sikertelen: %w", err)
+			return fmt.Errorf("failed to upload map.csv: %w", err)
 		}
 		newManifest[Esp32MapFilename] = manifestEntry{
 			Size:   int64(len(mapBytes)),
@@ -925,13 +929,14 @@ func (c *Esp32RadioClient) PushFromStaging(
 		emit(SyncProgress{
 			Operation: "write",
 			Step:      "upload-playlist",
-			Message:   fmt.Sprintf("Állomáslista feltöltése (%d állomás)...", len(stations)),
+			Message:   fmt.Sprintf("Uploading station list (%d stations)...", len(stations)),
+			Params:    map[string]string{"count": fmt.Sprintf("%d", len(stations))},
 			Current:   stepIdx,
 			Total:     totalSteps,
 			Percent:   calcPercent(15, 95, stepIdx, max(1, totalSteps)),
 		})
 		if err := c.writePlaylistBytes(ctx, playlistPayload); err != nil {
-			return fmt.Errorf("állomáslista feltöltése sikertelen: %w", err)
+			return fmt.Errorf("failed to upload station list: %w", err)
 		}
 
 		return nil
@@ -954,7 +959,7 @@ func (c *Esp32RadioClient) PushFromStaging(
 		result.Player = &p
 	}
 
-	emit(SyncProgress{Operation: "write", Step: "done", Message: "Feltöltés kész.", Current: totalSteps, Total: totalSteps, Percent: 100})
+	emit(SyncProgress{Operation: "write", Step: "done", Message: "Upload complete.", Current: totalSteps, Total: totalSteps, Percent: 100})
 	return result, nil
 }
 
@@ -978,7 +983,7 @@ func estimateLittleFSCapacity(
 		needed := newSize + Esp32WriteReserveBytes
 		if simFree < needed {
 			return fmt.Errorf(
-				"%w: nincs elég LittleFS tárhely a(z) %s írásához (szabad becsült: %s, szükséges a 64 KiB tartalékkal: %s)",
+				"%w: insufficient LittleFS storage to write %s (estimated free: %s, required with 64 KiB reserve: %s)",
 				ErrInsufficientStorage, label, formatBytes(simFree), formatBytes(needed),
 			)
 		}
@@ -1068,10 +1073,10 @@ func ParsePlaylistV3(raw []byte) ([]Station, error) {
 // max 256 gain profiles, max 256 KiB payload) and serializes V3 TSV preserving the 6th gain column.
 func BuildValidatedPlaylistV3(stations []Station) ([]byte, error) {
 	if len(stations) == 0 {
-		return nil, fmt.Errorf("%w: a rádióra íráshoz legalább 1 állomás szükséges", ErrBadRequest)
+		return nil, fmt.Errorf("%w: at least 1 station is required to write to the radio", ErrBadRequest)
 	}
 	if len(stations) > MaxEsp32Stations {
-		return nil, fmt.Errorf("%w: legfeljebb %d állomás küldhető a rádióra (jelenleg: %d)", ErrBadRequest, MaxEsp32Stations, len(stations))
+		return nil, fmt.Errorf("%w: at most %d stations can be sent to the radio (current: %d)", ErrBadRequest, MaxEsp32Stations, len(stations))
 	}
 
 	favSet := make(map[string]struct{})
@@ -1082,10 +1087,10 @@ func BuildValidatedPlaylistV3(stations []Station) ([]byte, error) {
 
 	for i, st := range stations {
 		if strings.TrimSpace(st.Name) == "" || len(st.Name) >= 96 {
-			return nil, fmt.Errorf("%w: %d. sor – érvénytelen állomásnév hossz (1..95 bájt)", ErrBadRequest, i+1)
+			return nil, fmt.Errorf("%w: row %d - invalid station name length (1..95 bytes)", ErrBadRequest, i+1)
 		}
 		if (!strings.HasPrefix(st.URL, "http://") && !strings.HasPrefix(st.URL, "https://")) || len(st.URL) >= 256 {
-			return nil, fmt.Errorf("%w: %d. sor – érvénytelen stream URL", ErrBadRequest, i+1)
+			return nil, fmt.Errorf("%w: row %d - invalid stream URL", ErrBadRequest, i+1)
 		}
 		fav := "0"
 		if st.Favorite {
@@ -1093,10 +1098,10 @@ func BuildValidatedPlaylistV3(stations []Station) ([]byte, error) {
 			favSet[st.URL] = struct{}{}
 		}
 		if len(st.Genre) >= 16 {
-			return nil, fmt.Errorf("%w: %d. sor – a műfaj kód túl hosszú (max. 15 bájt)", ErrBadRequest, i+1)
+			return nil, fmt.Errorf("%w: row %d - genre code is too long (max 15 bytes)", ErrBadRequest, i+1)
 		}
 		if len(st.MetaSource) >= 256 {
-			return nil, fmt.Errorf("%w: %d. sor – a META ID / URL túl hosszú (max. 255 bájt)", ErrBadRequest, i+1)
+			return nil, fmt.Errorf("%w: row %d - META ID / URL is too long (max 255 bytes)", ErrBadRequest, i+1)
 		}
 		b.WriteString(st.Name)
 		b.WriteByte('\t')
@@ -1110,7 +1115,7 @@ func BuildValidatedPlaylistV3(stations []Station) ([]byte, error) {
 		if st.LearnedGainTenthsDB != nil {
 			v := *st.LearnedGainTenthsDB
 			if v < -150 || v > 60 {
-				return nil, fmt.Errorf("%w: %d. sor – érvénytelen tanult jelszint (%.1f dB)", ErrBadRequest, i+1, float64(v)/10.0)
+				return nil, fmt.Errorf("%w: row %d - invalid learned gain (%.1f dB)", ErrBadRequest, i+1, float64(v)/10.0)
 			}
 			gainCount++
 			b.WriteByte('\t')
@@ -1120,14 +1125,14 @@ func BuildValidatedPlaylistV3(stations []Station) ([]byte, error) {
 	}
 
 	if len(favSet) > MaxEsp32Favorites {
-		return nil, fmt.Errorf("%w: legfeljebb %d egyedi kedvenc állomás engedélyezett (jelenleg: %d)", ErrBadRequest, MaxEsp32Favorites, len(favSet))
+		return nil, fmt.Errorf("%w: at most %d unique favorite stations are allowed (current: %d)", ErrBadRequest, MaxEsp32Favorites, len(favSet))
 	}
 	if gainCount > MaxEsp32GainProfiles {
-		return nil, fmt.Errorf("%w: legfeljebb %d tanult jelszint profil engedélyezett (jelenleg: %d)", ErrBadRequest, MaxEsp32GainProfiles, gainCount)
+		return nil, fmt.Errorf("%w: at most %d learned gain profiles are allowed (current: %d)", ErrBadRequest, MaxEsp32GainProfiles, gainCount)
 	}
 	payload := []byte(b.String())
 	if len(payload) > MaxEsp32PayloadBytes {
-		return nil, fmt.Errorf("%w: a lista mérete (%s) meghaladja a rádió 256 KiB-os korlátját", ErrPayloadTooLarge, formatBytes(int64(len(payload))))
+		return nil, fmt.Errorf("%w: playlist size (%s) exceeds the radio's 256 KiB limit", ErrPayloadTooLarge, formatBytes(int64(len(payload))))
 	}
 	return payload, nil
 }
@@ -1184,7 +1189,7 @@ func (c *Esp32RadioClient) do(
 				}
 				continue
 			}
-			return nil, nil, fmt.Errorf("a rádió nem érhető el (%s): %w", c.baseURL, doErr)
+			return nil, nil, fmt.Errorf("radio is unreachable (%s): %w", c.baseURL, doErr)
 		}
 
 		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -1201,7 +1206,7 @@ func (c *Esp32RadioClient) do(
 				}
 				continue
 			}
-			return nil, nil, fmt.Errorf("hiba a rádió válaszának olvasásakor: %w", readErr)
+			return nil, nil, fmt.Errorf("failed to read radio response: %w", readErr)
 		}
 
 		if resp.StatusCode == http.StatusServiceUnavailable && attempt < c.maxRetries {
@@ -1226,33 +1231,33 @@ func mapEsp32HTTPError(status int, body []byte, op string) error {
 	switch status {
 	case http.StatusInsufficientStorage:
 		if detail != "" {
-			return fmt.Errorf("%w: Nincs elég szabad tárhely a rádió LittleFS partícióján (64 KiB biztonsági tartalék szükséges): %s", ErrInsufficientStorage, detail)
+			return fmt.Errorf("%w: insufficient free space on radio LittleFS partition (64 KiB safety reserve required): %s", ErrInsufficientStorage, detail)
 		}
-		return fmt.Errorf("%w: Nincs elég szabad tárhely a rádió LittleFS partícióján (64 KiB biztonsági tartalék szükséges).", ErrInsufficientStorage)
+		return fmt.Errorf("%w: insufficient free space on radio LittleFS partition (64 KiB safety reserve required)", ErrInsufficientStorage)
 	case http.StatusForbidden:
 		if detail != "" {
-			return fmt.Errorf("%w: A rádió elutasította a kérést (%s, HTTP 403): %s", ErrForbidden, op, detail)
+			return fmt.Errorf("%w: radio rejected request (%s, HTTP 403): %s", ErrForbidden, op, detail)
 		}
-		return fmt.Errorf("%w: A rádió elutasította a kérést (%s, HTTP 403 – hiányzó fejléc vagy védett fájl).", ErrForbidden, op)
+		return fmt.Errorf("%w: radio rejected request (%s, HTTP 403 - missing header or protected file)", ErrForbidden, op)
 	case http.StatusServiceUnavailable:
 		if detail != "" {
-			return fmt.Errorf("%w: A rádió jelenleg foglalt (%s, HTTP 503): %s", ErrServiceUnavailable, op, detail)
+			return fmt.Errorf("%w: radio is currently busy (%s, HTTP 503): %s", ErrServiceUnavailable, op, detail)
 		}
-		return fmt.Errorf("%w: A rádió jelenleg foglalt (%s, HTTP 503).", ErrServiceUnavailable, op)
+		return fmt.Errorf("%w: radio is currently busy (%s, HTTP 503)", ErrServiceUnavailable, op)
 	case http.StatusRequestEntityTooLarge:
-		return fmt.Errorf("%w: A fájl mérete meghaladja a rádió 256 KiB-os korlátját (%s, HTTP 413).", ErrPayloadTooLarge, op)
+		return fmt.Errorf("%w: file size exceeds the radio's 256 KiB limit (%s, HTTP 413)", ErrPayloadTooLarge, op)
 	case http.StatusNotFound:
 		return fmt.Errorf("%w: %s (HTTP 404)", ErrNotFound, op)
 	case http.StatusBadRequest:
 		if detail != "" {
-			return fmt.Errorf("%w: A rádió érvénytelennek találta a kérést (%s, HTTP 400): %s", ErrBadRequest, op, detail)
+			return fmt.Errorf("%w: radio rejected invalid request (%s, HTTP 400): %s", ErrBadRequest, op, detail)
 		}
-		return fmt.Errorf("%w: A rádió érvénytelennek találta a kérést (%s, HTTP 400).", ErrBadRequest, op)
+		return fmt.Errorf("%w: radio rejected invalid request (%s, HTTP 400)", ErrBadRequest, op)
 	default:
 		if detail != "" {
-			return fmt.Errorf("rádió HTTP %d hiba (%s): %s", status, op, detail)
+			return fmt.Errorf("radio HTTP %d error (%s): %s", status, op, detail)
 		}
-		return fmt.Errorf("rádió HTTP %d hiba (%s)", status, op)
+		return fmt.Errorf("radio HTTP %d error (%s)", status, op)
 	}
 }
 

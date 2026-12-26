@@ -126,18 +126,22 @@ func (a *Analyzer) evaluateStation(
 		case s1Offline:
 			res.Status = StatusOffline
 			res.Error = s1.Error
-			res.Message = "A stream nem érhető el."
+			res.MessageCode = "stream_unreachable"
+			res.Message = "Stream is unreachable."
 		case s1Plausible:
 			res.Status = StatusUnverified
 			res.MatchType = MatchStreamOnly
 			res.SuggestedMetaSource = ""
-			res.Message = "Beágyazott cím érkezett (1 minta). Hagyd üresen a MetaSource mezőt, ha számváltáskor frissül."
+			res.MessageCode = "embedded_single_sample"
+			res.Message = "Embedded title received (1 sample). Leave MetaSource empty if it updates on track change."
 		case s1Susp:
 			res.Status = StatusSuspicious
+			res.MessageCode = s1.SuspicionCode
 			res.Message = s1.SuspicionNote
 		default:
 			res.Status = StatusMissing
-			res.Message = "A stream nem küldött beágyazott dalcímet."
+			res.MessageCode = "embedded_missing"
+			res.Message = "Stream did not send an embedded track title."
 		}
 
 	default:
@@ -145,29 +149,36 @@ func (a *Analyzer) evaluateStation(
 		case s1Offline && s2Offline:
 			res.Status = StatusOffline
 			res.Error = s2.Error
-			res.Message = "A stream egyik mintavételkor sem volt elérhető."
+			res.MessageCode = "stream_unreachable_both"
+			res.Message = "Stream was unreachable on both samples."
 		case s1Plausible && s2Plausible && !sameTitle(s1.Title, s2.Title):
 			res.Status = StatusVerified
 			res.MatchType = MatchStreamOnly
 			// CRITICAL FusionBeat rule: embedded works and changes -> MetaSource stays empty!
 			res.SuggestedMetaSource = ""
-			res.Message = "Igazolt, változó beágyazott dalcím. A MetaSource mezőt hagyd üresen!"
+			res.MessageCode = "embedded_verified"
+			res.Message = "Verified changing embedded track title. Leave MetaSource empty!"
 		case s1Plausible && s2Plausible && sameTitle(s1.Title, s2.Title):
 			res.Status = StatusUnverified
-			res.Message = "A két mintában ugyanaz a cím szerepelt (lehet, hogy ugyanaz a szám szól, vagy beragadt)."
+			res.MessageCode = "embedded_same_title"
+			res.Message = "Both samples returned the same title (same track may be playing or title may be stuck)."
 		case s1Plausible || s2Plausible:
 			res.Status = StatusUnverified
-			res.Message = "Csak az egyik mintavétel adott értékelhető dalcímet."
+			res.MessageCode = "embedded_one_sample"
+			res.Message = "Only one sample returned a valid track title."
 		case s1Susp || s2Susp:
 			res.Status = StatusSuspicious
 			if s2Susp {
+				res.MessageCode = s2.SuspicionCode
 				res.Message = s2.SuspicionNote
 			} else {
+				res.MessageCode = s1.SuspicionCode
 				res.Message = s1.SuspicionNote
 			}
 		default:
 			res.Status = StatusMissing
-			res.Message = "Egyik mintavétel sem adott dalcímet."
+			res.MessageCode = "embedded_missing_both"
+			res.Message = "Neither sample returned a track title."
 		}
 	}
 
@@ -176,7 +187,11 @@ func (a *Analyzer) evaluateStation(
 		if res.Message != "" {
 			res.Message += " "
 		}
-		res.Message += "Meglévő META ID/URL védett (külső keresés kihagyva)."
+		if res.MessageParams == nil {
+			res.MessageParams = make(map[string]string)
+		}
+		res.MessageParams["protected"] = "1"
+		res.Message += "Existing META ID/URL is protected (external lookup skipped)."
 		return res
 	}
 
@@ -207,6 +222,10 @@ func (a *Analyzer) evaluateStation(
 			res.Titles = append(res.Titles, best.Title)
 		}
 		res.Message = best.Note
+		res.MessageCode = best.NoteCode
+		if len(best.NoteParams) > 0 {
+			res.MessageParams = cloneStringMap(best.NoteParams)
+		}
 		// If we got a firmware-compatible exact Icecast JSON hit, we're done!
 		if best.MatchType == MatchExact && best.Compatible {
 			return res
@@ -232,9 +251,11 @@ func (a *Analyzer) evaluateStation(
 				res.Titles = append(res.Titles, best.Title)
 			}
 			if best.ExactName {
-				res.Message = "Radio Browser alternatíva (pontos névegyezés) található."
+				res.MessageCode = "rb_alt_exact"
+				res.Message = "Radio Browser alternative found (exact name match)."
 			} else {
-				res.Message = "Radio Browser alternatív stream található (ellenőrizd a műsort)."
+				res.MessageCode = "rb_alt_verify"
+				res.Message = "Radio Browser alternative stream found (verify broadcast)."
 			}
 		}
 	}
