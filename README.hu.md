@@ -2,7 +2,7 @@
 
 # WebRadio Station Manager
 
-Platformfüggetlen, böngészőből használható állomáslista-, metaadat- és logókezelő webalkalmazás beágyazott Go segédszerverrel, ESP32-S3 webrádiókhoz (elsődlegesen **FusionBeat**).
+Platformfüggetlen, böngészőből használható állomáslista-, metaadat- és logókezelő webalkalmazás beágyazott Go segédszerverrel, ESP32-S3 webrádiókhoz (elsődlegesen [FusionBeat](https://github.com/SimZs/FusionBeat/tree/main "FusionBeat GitHub repó")).
 
 Repó: <https://github.com/ethsol/webradio-station-manager>
 
