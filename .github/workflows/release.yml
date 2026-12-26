@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0). Optional when triggered from a v* tag."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          RAW_TAG="${INPUT_TAG:-$REF_NAME}"
+          RAW_TAG="$(echo "$RAW_TAG" | xargs)"
+          if [[ -z "$RAW_TAG" ]]; then
+            echo "::error::Missing release tag. Push a v* tag or provide the 'tag' input."
+            exit 1
+          fi
+          if [[ "$RAW_TAG" == v* ]]; then
+            TAG="$RAW_TAG"
+            VERSION="${RAW_TAG#v}"
+          else
+            if [[ -z "${INPUT_TAG:-}" ]]; then
+              echo "::error::Manual dispatch on branch '$RAW_TAG' requires a 'tag' input (e.g. v1.0.0)."
+              exit 1
+            fi
+            TAG="v${RAW_TAG}"
+            VERSION="$RAW_TAG"
+          fi
+          if [[ -z "$VERSION" ]]; then
+            echo "::error::Resolved version is empty for tag '$TAG'."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=$TAG version=$VERSION"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Vet and test Go backend
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build release binaries
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+
+          targets=(
+            "windows/amd64/webradio-station-manager-windows-amd64.exe"
+            "linux/amd64/webradio-station-manager-linux-amd64"
+            "linux/arm64/webradio-station-manager-linux-arm64"
+            "darwin/amd64/webradio-station-manager-darwin-amd64"
+            "darwin/arm64/webradio-station-manager-darwin-arm64"
+          )
+
+          for target in "${targets[@]}"; do
+            IFS='/' read -r goos goarch outname <<< "$target"
+            echo "Building ${outname} (${goos}/${goarch}, v${VERSION})..."
+            GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags="$LDFLAGS" -o "dist/${outname}" ./cmd/server
+          done
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum webradio-station-manager-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/webradio-station-manager-windows-amd64.exe
+            dist/webradio-station-manager-linux-amd64
+            dist/webradio-station-manager-linux-arm64
+            dist/webradio-station-manager-darwin-amd64
+            dist/webradio-station-manager-darwin-arm64
+            dist/SHA256SUMS.txt

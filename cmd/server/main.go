@@ -25,7 +25,7 @@ import (
 	"webradio-station-manager/web"
 )
 
-var version = "0.2.0-dev"
+var version = "1.0.0-dev"
 
 const (
 	defaultPortStart = 8080

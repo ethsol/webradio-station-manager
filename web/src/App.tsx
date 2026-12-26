@@ -61,6 +61,7 @@ import {
   type SyncJobSnapshot,
   type ValidationIssue,
 } from './types';
+import { AboutModal } from './AboutModal';
 import { AddStationModal } from './AddStationModal';
 import { LogoOptionsModal } from './LogoOptionsModal';
 import { MetaManagerPanel } from './MetaManagerPanel';
@@ -205,6 +206,7 @@ function AppInner() {
   const [lastLoaded, setLastLoaded] = useState<Date | null>(null);
 
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [morModal, setMorModal] = useState<{
     open: boolean;
     initialQuery: string;
@@ -2367,11 +2369,31 @@ function AppInner() {
         }}
       />
 
+      <AboutModal
+        open={aboutModalOpen}
+        version={health?.version}
+        onClose={() => setAboutModalOpen(false)}
+      />
+
       <footer className="footer">
-        {tr(
-          'WebRadio Station Manager · Helyi tesztfájl + FusionBeat ESP32-S3 szinkronizálás (V3 + gain passthrough, META Manager, logókereső/konverter).',
-          'WebRadio Station Manager · Local test file + FusionBeat ESP32-S3 sync (V3 + gain passthrough, META Manager, logo finder/converter).'
-        )}
+        <span className="footer-text">
+          {tr(
+            'WebRadio Station Manager · Helyi tesztfájl + FusionBeat ESP32-S3 szinkronizálás (V3 + gain passthrough, META Manager, logókereső/konverter).',
+            'WebRadio Station Manager · Local test file + FusionBeat ESP32-S3 sync (V3 + gain passthrough, META Manager, logo finder/converter).'
+          )}
+        </span>
+        <div className="footer-actions">
+          {health?.version && (
+            <span className="footer-version mono">v{health.version}</span>
+          )}
+          <button
+            type="button"
+            className="btn-link"
+            onClick={() => setAboutModalOpen(true)}
+          >
+            {tr('Névjegy', 'About')}
+          </button>
+        </div>
       </footer>
     </div>
   );

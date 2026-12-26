@@ -1,67 +1,148 @@
+**English** | [Magyar](README.hu.md)
+
 # WebRadio Station Manager
 
-Platformfüggetlen, böngészőből használható Station Manager webalkalmazás és Go alapú helyi segédszerver webrádiókhoz.
+Cross-platform, browser-based station list, metadata, and logo manager with an embedded Go helper server for ESP32-S3 web radios (primarily **FusionBeat**).
 
-## FusionBeat projekt referencia
-Ez a projekt elsődlegesen a **FusionBeat** ESP32-S3 webrádióhoz készült, teljes kompatibilitással annak V3 playlist formátumához, HTTP protokolljához és logókezelési szabályaihoz:
-- GitHub repó: https://github.com/SimZs/FusionBeat
-- Eszköz- és protokoll-referencia: `tools/stationmanager_readme.md` a `SimZs/FusionBeat` repóban
-- Önálló belső specifikáció: [docs/architecture-and-protocol.md](docs/architecture-and-protocol.md)
+Repository: <https://github.com/ethsol/webradio-station-manager>
 
-## Fő funkciók
-- `cmd/server/` – Go HTTP szerver, beágyazott (`go:embed`) SPA kiszolgálással, asztali móddal (`127.0.0.1:8080`, automatikus `8081..8099` portkereséssel) és automatikus böngésző-megnyitással
-- `internal/radio/`:
-  - **Helyi tesztfájl / Local test file** (`local`, legacy alias: `mock`) – `MockRadioClient` helyi munkaterület (staging) gyors, flash-koptatás nélküli szerkesztéshez
-  - **FusionBeat rádió / FusionBeat radio** (`fusionbeat`, legacy alias: `esp32`) – `Esp32RadioClient`, teljes HTTP kliens a FusionBeat ESP32-S3 végpontjaihoz (szekvenciális kérések mutex mögött, `503`/hálózati retry, `begin`/`end` 5 perces lease-zel és garantált lezárással, `map.csv` + LittleFS `#storage` 64 KiB biztonsági tartalék ellenőrzés, szigorú feltöltési sorrend)
-  - **YobbRádió** (`yobbradio`) – előkészített stub (`internal/radio/yobbradio.go`) feature flag mögött (`ENABLE_YOBBRADIO=false`, alapértelmezetten nem látható és nem választható a UI-ban)
-- `internal/api/` – REST + SSE API végpontok (beállítások perzisztálása, `POST /api/radio/test`, `POST /api/radio/read`, `POST /api/radio/write`, `/api/radio/sync/.../events`, META Manager, Radio Browser, MyOnlineRadio ID kereső, logókereső/konverter)
-- **Kétnyelvű felület (HU / EN)** – fejlécbeli nyelvválasztó, perzisztálva a `localStorage`-ban és a böngészőbeállításokban. Minden backend, API, hálózati és validációs hibaüzenet és napló **mindig angolul** jelenik meg (magyar felületen is látható az eredeti angol hibaüzenet).
-- `Dockerfile` és `docker-compose.yml` – multi-stage konténerbuild (`NO_BROWSER=1`, `ENABLE_YOBBRADIO=false` alapértelmezve)
+## Overview
 
-## Fejlesztői futtatás (lokálisan)
+**WebRadio Station Manager** is an independent, from-scratch Go + React application designed to manage web radio playlists, song metadata sources, and station logos from any desktop OS (Windows, Linux, macOS) or Docker container — without browser CORS, Mixed Content, Private Network Access, or non-standard `ICY 200 OK` stream restrictions.
+
+> This project does **not** contain source code from the original Windows Station Manager utility or from the FusionBeat firmware. It is not an official FusionBeat component, but an independent compatible tool.
+
+## Key Features
+
+- **FusionBeat V3 editor with learned gain passthrough**: Edit station name, URL, favorite flag (`0`/`1`, max. 96 unique URLs), EQ genre, and `MetaSource` (MyOnlineRadio ID or status URL). Optional 6th column (`LearnedGainTenthsDB`, `-15.0` to `+6.0` dB) is preserved unchanged on read, edit, and export.
+- **File operations & validation**: Open, Merge (`skip` / `fill` / `replace` duplicate strategies), Save/Export (`#FUSIONBEAT_PLAYLIST_V3`), reordering, bulk selection, and Undo/Redo. Real-time client and server validation enforces firmware limits (512 stations, 96 favorites, 256 KiB payload).
+- **Raw ICY 200 OK / Ogg / Icecast META Manager**: Background worker pool probing streams directly over raw TCP/HTTP (`ICY 200 OK`, Ogg Vorbis/FLAC tags, Icecast `status-json.xsl` / HTML, Shoutcast stats, Radio Browser fallback) with single, 3-minute, or 5-minute re-sampling and live SSE progress.
+- **Radio Browser & MyOnlineRadio search**: Built-in station search against the Radio Browser API and standalone MyOnlineRadio numeric ID lookup.
+- **Logo finder & 256 KiB palette PNG converter**: Searches Radio Browser, MyOnlineRadio, Wikimedia Commons, and website icons/favicons, then resizes and quantizes images to firmware-safe PNGs (default `136×136`, `palette256`, max. 256 KiB, `map.csv` management, batch find-missing/selected jobs with SSE).
+- **Live ESP32-S3 radio synchronization**: Direct HTTP client (`fusionbeat`, legacy alias `esp32`) with sequential requests behind a mutex, retry on `503`/transient errors, 5-minute `begin`/`end` maintenance lease with guaranteed release, `map.csv` + LittleFS `#storage` 64 KiB reserve check, SHA-256 delta sync, and strict upload order (`map.csv` before playlist reload).
+- **Local test file mode**: Staging workspace mode (`local`, legacy alias `mock`) for safe offline editing without wearing out the radio's flash memory.
+- **Bilingual HU / EN UI with English errors**: Header language switcher persisted in settings and `localStorage`. All backend, API, network, and validation error messages and logs remain in **English** even when the UI is set to Hungarian.
+- **Optional stub**: `yobbradio` backend skeleton is kept behind the `ENABLE_YOBBRADIO=false` feature flag and hidden by default.
+
+For detailed protocol, V3 TSV, `map.csv`, and image rules, see [docs/architecture-and-protocol.md](docs/architecture-and-protocol.md).
+
+## Installation & Quick Start
+
+### 1. Prebuilt Release Binaries (Recommended)
+
+Download the archive/binary for your platform from the [GitHub Releases](https://github.com/ethsol/webradio-station-manager/releases) page:
+
+- **Windows (64-bit)**: `webradio-station-manager-windows-amd64.exe`
+- **Linux (x86_64)**: `webradio-station-manager-linux-amd64`
+- **Linux (ARM64)**: `webradio-station-manager-linux-arm64`
+- **macOS (Intel)**: `webradio-station-manager-darwin-amd64`
+- **macOS (Apple Silicon)**: `webradio-station-manager-darwin-arm64`
+
+You can verify downloads against `SHA256SUMS.txt` attached to each release.
+
+**Windows quick start:**
+1. Place `webradio-station-manager-windows-amd64.exe` in any folder.
+2. Double-click it — it binds to `127.0.0.1:8080` by default (no firewall prompt) and opens your browser automatically. If port `8080` is busy, it picks a free port in `8081..8099`.
+3. In the header, switch to **FusionBeat radio**, enter the radio's IP or hostname (e.g. `192.168.1.50` or `fusionbeat.local`), and click **Test connection** then **Read from radio**.
+4. Edit playlists and logos locally, then click **Write to radio** to sync changes.
+5. Press `Ctrl+C` or close the console window to exit.
+
+**Linux / macOS quick start:**
 ```bash
-# 1. Frontend build (szükséges a go:embed miatt)
-cd web && npm install && npm run build && cd ..
+chmod +x webradio-station-manager-linux-amd64
+./webradio-station-manager-linux-amd64
+```
 
-# 2. Ellenőrzés, tesztek és szerver indítás
+### 2. Docker (`docker compose`)
+
+The container runs with `LISTEN_ADDR=:8080`, `NO_BROWSER=1`, and `ENABLE_YOBBRADIO=false` by default:
+
+```bash
+git clone https://github.com/ethsol/webradio-station-manager.git
+cd webradio-station-manager
+docker compose up --build
+```
+
+Open `http://127.0.0.1:8080` in your browser.
+*(On Linux, uncomment `network_mode: host` and comment out `ports:` in `docker-compose.yml` if you need `.local` mDNS hostname resolution.)*
+
+### 3. Build from Source
+
+The default branch of this repository is **`master`**. Prerequisites: **Go 1.22+** and **Node.js 20+**.
+
+```bash
+git clone https://github.com/ethsol/webradio-station-manager.git
+cd webradio-station-manager
+
+# 1. Build the frontend (required for go:embed)
+cd web && npm ci && npm run build && cd ..
+
+# 2. Vet, test, and run locally
 go vet ./...
 go test -race -v ./...
 go run ./cmd/server
 ```
-Asztali módban a szerver automatikusan a `127.0.0.1:8080` címen indul (foglalt portnál `8081..8099` között keres szabad portot), és megnyitja az alapértelmezett böngészőt.
 
-### Parancssori kapcsolók és környezeti változók
-- `--lan` – kötés `:8080`-ra (minden hálózati interfész, Docker/LAN eléréshez)
-- `--listen` / `LISTEN_ADDR` – explicit kötési cím (pl. `127.0.0.1:8080` vagy `:8080`)
-- `--no-browser` / `NO_BROWSER=1` – ne nyissa meg automatikusan a böngészőt indításkor
-- `--data-dir` / `MOCK_RADIO_DIR` – helyi munkaterület / adatmappa (alapértelmezett: `./data/mock-radio`)
-- `MOCK_SEED` – mintaállomások létrehozása üres munkaterületen (alapértelmezett: `true`)
-- `ENABLE_YOBBRADIO` – YobbRádió előkészített mód engedélyezése (alapértelmezett: `false`)
+### Cross-Compiling Standalone Binaries
 
-## Önálló Windows `.exe` készítése (cross-compile)
-Linuxról vagy macOS-ről egyetlen önálló, futtatható Windows bináris (a beágyazott webes UI-val együtt):
+Build with `CGO_ENABLED=0` and embed the version string using `-ldflags`:
 
 ```bash
-# 1. Frontend lefordítása
+# 1. Build the embedded frontend first
 cd web && npm ci && npm run build && cd ..
 
-# 2. Windows 64-bit .exe fordítása (CGO nélkül)
+# 2. Windows (64-bit)
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
-  go build -trimpath -ldflags="-s -w" \
-  -o webradio-station-manager.exe ./cmd/server
+  go build -trimpath -ldflags="-s -w -X main.version=1.0.0" \
+  -o webradio-station-manager-windows-amd64.exe ./cmd/server
+
+# 3. Linux (amd64 / arm64)
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -ldflags="-s -w -X main.version=1.0.0" \
+  -o webradio-station-manager-linux-amd64 ./cmd/server
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+  go build -trimpath -ldflags="-s -w -X main.version=1.0.0" \
+  -o webradio-station-manager-linux-arm64 ./cmd/server
+
+# 4. macOS (amd64 / arm64)
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 \
+  go build -trimpath -ldflags="-s -w -X main.version=1.0.0" \
+  -o webradio-station-manager-darwin-amd64 ./cmd/server
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+  go build -trimpath -ldflags="-s -w -X main.version=1.0.0" \
+  -o webradio-station-manager-darwin-arm64 ./cmd/server
 ```
 
-### Használat Windowson
-1. Másold a `webradio-station-manager.exe` fájlt egy tetszőleges mappába.
-2. Indítsd el dupla kattintással — alapértelmezetten a `127.0.0.1:8080` helyi címre köt (nem ugrik fel Windows tűzfal-ablak), és automatikusan megnyitja a böngészőt.
-3. Ha a `8080`-as port foglalt, automatikusan választ egy szabad portot `8081..8099` között.
-4. A fejlécben válts **FusionBeat rádió** módra, add meg a rádió IP-címét (pl. `192.168.1.50` vagy `fusionbeat.local`), majd kattints a **Kapcsolat tesztelése** és a **Beolvasás rádióból** gombra.
-5. Szerkeszd a listát és a logókat kényelmesen helyben (nem koptatja a rádió flash memóriáját), majd az **Írás rádióra** gombbal töltsd fel a változtatásokat.
-6. Kilépéshez nyomj `Ctrl+C`-t vagy egyszerűen zárd be a konzolablakot.
+## CLI Flags & Environment Variables
 
-## Docker futtatás
-A `Dockerfile` alapértelmezetten `LISTEN_ADDR=:8080`, `NO_BROWSER=1` és `ENABLE_YOBBRADIO=false` beállítással fut:
-```bash
-docker compose up --build
-```
-*(Linuxon `.local` mDNS névfeloldáshoz kapcsold be a `network_mode: host` opciót a `docker-compose.yml`-ben.)*
+| Flag | Env var | Default | Description |
+|---|---|---|---|
+| `--lan` | — | `false` | Bind to all network interfaces (`:8080`) for LAN/Docker access |
+| `--listen` | `LISTEN_ADDR` | `127.0.0.1:8080` | Explicit listen address (auto-scans `8080..8099` when unset) |
+| `--no-browser` | `NO_BROWSER` | `false` | Do not open the default browser automatically on startup |
+| `--data-dir` | `MOCK_RADIO_DIR` | `./data/mock-radio` | Local staging workspace directory |
+| — | `MOCK_SEED` | `true` | Seed sample stations when the staging directory is empty |
+| — | `ENABLE_YOBBRADIO` | `false` | Show the experimental YobbRadio stub mode in the UI |
+
+## Author
+
+- **László "Macsek" Szabó** ([@ethsol](https://github.com/ethsol))
+- Project repository: <https://github.com/ethsol/webradio-station-manager>
+
+## Credits
+
+This project is an independent, from-scratch Go + React implementation and is **not** an official FusionBeat component. Grateful acknowledgements go to:
+
+- **Scott Barber** — creator of the original Station Manager concept and workflow (*"Station Manager was originally conceived and developed by Scott Barber"*, referenced in `tools/stationmanager_readme.md`).
+- **Simon Zsolt (SimZs)** — creator of the [FusionBeat](https://github.com/SimZs/FusionBeat) project, the ESP32-S3 firmware, and the radio-side protocol (V3 playlist format, `map.csv`, HTTP endpoints, and logo specification).
+
+## Disclaimer & Third-Party Services
+
+- **External services**: Stream probing, station search, metadata lookup, and logo discovery communicate with external third-party services including the **Radio Browser API**, **Wikimedia Commons**, **MyOnlineRadio**, and individual radio stream/website hosts. Availability and responses depend on those services.
+- **Trademarks & copyright**: All station logos, names, audio streams, and metadata belong to their respective radio stations and rights holders.
+- **Warranty**: This software is provided **"AS IS"**, without warranty of any kind (see [LICENSE](LICENSE)). Always create a playlist backup using **Save (Export)** before writing changes to your radio.
+
+## License
+
+Released under the [MIT License](LICENSE).
+Copyright (c) 2026 László Szabó (ethsol).

@@ -63,7 +63,7 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, errors.New("api server requires a RadioClient")
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.1.0-dev"
+		cfg.Version = "1.0.0-dev"
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()

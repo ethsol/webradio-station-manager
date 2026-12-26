@@ -13,7 +13,7 @@ RUN npm run build
 FROM golang:1.24-alpine AS go-builder
 WORKDIR /src
 
-ARG VERSION=0.1.0-dev
+ARG VERSION=1.0.0-dev
 COPY go.mod ./
 RUN go mod download
 

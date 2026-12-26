@@ -232,19 +232,30 @@ Ezeket a szinkronizáló és logótörlő sosem törli és nem kezeli árva áll
 
 ---
 
-## 8. Fejlesztési és ellenőrzési parancsok
+## 8. Köszönetnyilvánítás / Credits és függetlenség
+
+A **WebRadio Station Manager** egy független, nulláról írt, saját fejlesztésű Go + React alkalmazás (szerző: **Szabó László „Macsek” / László "Macsek" Szabó**, [@ethsol](https://github.com/ethsol), repó: https://github.com/ethsol/webradio-station-manager). Nem tartalmazza az eredeti Windowsos Station Manager program vagy a FusionBeat firmware forráskódját, és **nem hivatalos FusionBeat komponens**, hanem független kompatibilis eszköz.
+
+- **Scott Barber** – az eredeti Station Manager koncepciójának és munkafolyamatának megalkotója (*"Station Manager was originally conceived and developed by Scott Barber"*, `tools/stationmanager_readme.md`).
+- **Simon Zsolt (SimZs)** – a [FusionBeat](https://github.com/SimZs/FusionBeat) projekt, az ESP32-S3 firmware és a rádió oldali protokoll (V3 playlist, `map.csv`, HTTP végpontok) készítője.
+
+Licenc: [MIT License](../LICENSE) — Copyright (c) 2026 László Szabó (ethsol).
+
+---
+
+## 9. Fejlesztési és ellenőrzési parancsok
 
 ```bash
 # Frontend build (go:embed előtt kötelező)
-cd web && npm install && npm run build && cd ..
+cd web && npm ci && npm run build && cd ..
 
 # Go ellenőrzés, tesztek és szerver indítás
 go vet ./...
 go test -race -v ./...
 go run ./cmd/server
 
-# Önálló Windows .exe cross-compile
+# Önálló Windows .exe cross-compile (verzióval)
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
-  go build -trimpath -ldflags="-s -w" \
-  -o webradio-station-manager.exe ./cmd/server
+  go build -trimpath -ldflags="-s -w -X main.version=1.0.0" \
+  -o webradio-station-manager-windows-amd64.exe ./cmd/server
 ```
