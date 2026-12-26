@@ -102,3 +102,122 @@ export const EQUALIZER_GENRES = [
   'Techno',
   'Disco',
 ] as const;
+
+export type MetaMode = 'once' | '3m' | '5m';
+
+export type MetaStatus = 'verified' | 'unverified' | 'suspicious' | 'missing' | 'offline';
+
+export type MetaSourceKind =
+  | 'none'
+  | 'embedded_icy'
+  | 'embedded_ogg'
+  | 'icecast'
+  | 'shoutcast'
+  | 'radio_browser';
+
+export type MetaMatchType = 'none' | 'exact' | 'alternative' | 'stream_only';
+
+export type MetaJobPhase =
+  | 'queued'
+  | 'pass1'
+  | 'waiting'
+  | 'pass2'
+  | 'completed'
+  | 'cancelled'
+  | 'failed';
+
+export interface MetaStationInput {
+  rowId: string;
+  index: number;
+  name: string;
+  url: string;
+  metaSource: string;
+}
+
+export interface MetaSampleResult {
+  title?: string;
+  rawTitle?: string;
+  contentType?: string;
+  source: MetaSourceKind;
+  icyMetaInt?: number;
+  redirectedUrl?: string;
+  statusCode?: number;
+  suspicious?: boolean;
+  suspicionNote?: string;
+  error?: string;
+  timestamp: string;
+}
+
+export interface MetaCandidate {
+  matchType: MetaMatchType;
+  sourceKind: MetaSourceKind;
+  label: string;
+  url?: string;
+  metaSource?: string;
+  title?: string;
+  exactName?: boolean;
+  codec?: string;
+  bitrate?: number;
+  compatible: boolean;
+  note?: string;
+}
+
+export interface MetaStationResult {
+  rowId: string;
+  index: number;
+  name: string;
+  currentUrl: string;
+  currentMetaSource: string;
+  protected: boolean;
+  status: MetaStatus | '';
+  source: MetaSourceKind;
+  firstSample?: MetaSampleResult;
+  secondSample?: MetaSampleResult;
+  titles?: string[];
+  suggestedUrl?: string;
+  suggestedMetaSource: string;
+  matchType: MetaMatchType;
+  candidates?: MetaCandidate[];
+  message?: string;
+  error?: string;
+  completed: boolean;
+}
+
+export interface MetaJobSnapshot {
+  id: string;
+  mode: MetaMode;
+  phase: MetaJobPhase;
+  waitSeconds: number;
+  waitTotalSeconds: number;
+  waitEndsAt?: string;
+  total: number;
+  pass1Done: number;
+  pass2Done: number;
+  done: number;
+  etaSeconds: number;
+  workers: number;
+  timeoutSeconds: number;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  error?: string;
+  results: MetaStationResult[];
+  counts: Partial<Record<MetaStatus, number>>;
+}
+
+export interface StartMetaJobRequest {
+  mode: MetaMode;
+  stations: MetaStationInput[];
+  timeoutSeconds?: number;
+  workers?: number;
+}
+
+export interface MetaApplyChange {
+  rowId: string;
+  index: number;
+  currentUrl: string;
+  url?: string;
+  metaSource?: string;
+  applyUrl: boolean;
+  applyMetaSource: boolean;
+}

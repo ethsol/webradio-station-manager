@@ -20,11 +20,14 @@ import {
   EQUALIZER_GENRES,
   type HealthResponse,
   type MergeStrategy,
+  type MetaApplyChange,
+  type MetaStationInput,
   type RadioStatus,
   type Station,
   type StationField,
   type ValidationIssue,
 } from './types';
+import { MetaManagerPanel } from './MetaManagerPanel';
 import { MAX_NAME_BYTES, MAX_URL_BYTES, validateStations } from './validation';
 
 const MAX_HISTORY = 100;
@@ -511,6 +514,80 @@ export function App() {
     rowRefs.current.get(row.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
+  const allMetaInputs = useMemo<MetaStationInput[]>(
+    () =>
+      rows.map((r, idx) => ({
+        rowId: r.id,
+        index: idx,
+        name: r.name,
+        url: r.url,
+        metaSource: r.metaSource,
+      })),
+    [rows]
+  );
+
+  const selectedMetaInputs = useMemo<MetaStationInput[]>(
+    () => allMetaInputs.filter((st) => selectedIds.has(st.rowId)),
+    [allMetaInputs, selectedIds]
+  );
+
+  const handleApplyMetaChanges = useCallback(
+    (changes: MetaApplyChange[]) => {
+      if (changes.length === 0) return;
+      let appliedCount = 0;
+      setServerIssues([]);
+      commitRows((prev) => {
+        const next = prev.map((r) => ({ ...r }));
+        for (const ch of changes) {
+          // Prefer exact rowId match; fall back to index/URL match after page reload.
+          let targetIdx = next.findIndex((r) => r.id === ch.rowId);
+          if (targetIdx < 0 && ch.index >= 0 && ch.index < next.length) {
+            if (next[ch.index].url === ch.currentUrl) {
+              targetIdx = ch.index;
+            }
+          }
+          if (targetIdx < 0) {
+            targetIdx = next.findIndex((r) => r.url === ch.currentUrl);
+          }
+          if (targetIdx < 0) continue;
+
+          const row = next[targetIdx];
+          let changed = false;
+          if (ch.applyUrl && ch.url && ch.url !== row.url) {
+            row.url = ch.url;
+            changed = true;
+          }
+          // Existing META ID / URL values are protected; Apply only fills empty ones.
+          if (ch.applyMetaSource && ch.metaSource && !row.metaSource) {
+            row.metaSource = ch.metaSource;
+            changed = true;
+          }
+          if (changed) appliedCount++;
+        }
+        return appliedCount > 0 ? next : prev;
+      });
+      if (appliedCount > 0) {
+        setNotice({
+          kind: 'success',
+          text: `${appliedCount} állomás frissítve a META Manager eredményeivel (Undo-val visszavonható).`,
+        });
+      } else {
+        setNotice({
+          kind: 'warning',
+          text: 'Nem történt módosítás (az állomások megváltoztak vagy védettek).',
+        });
+      }
+    },
+    [commitRows]
+  );
+
+  const handleMetaNotice = useCallback(
+    (kind: 'info' | 'success' | 'warning' | 'error', text: string) => {
+      setNotice({ kind, text });
+    },
+    []
+  );
+
   const isHealthy = health?.status === 'ok';
 
   return (
@@ -939,9 +1016,16 @@ export function App() {
         )}
       </section>
 
+      <MetaManagerPanel
+        allStations={allMetaInputs}
+        selectedStations={selectedMetaInputs}
+        onApply={handleApplyMetaChanges}
+        onNotice={handleMetaNotice}
+      />
+
       <footer className="footer">
-        FusionBeat Web Station Manager · A META Manager, logó-átalakító és Radio Browser kereső a
-        következő lépésekben érkezik.
+        FusionBeat Web Station Manager · A logó-átalakító, a külön Radio Browser hozzáadó modál és a
+        MyOnlineRadio ID kereső a következő lépésekben érkezik.
       </footer>
     </div>
   );

@@ -2,8 +2,10 @@ import type {
   HealthResponse,
   MergeResponse,
   MergeStrategy,
+  MetaJobSnapshot,
   ParseResponse,
   RadioStatus,
+  StartMetaJobRequest,
   Station,
   StationsResponse,
   ValidationIssue,
@@ -100,4 +102,30 @@ export async function exportPlaylist(
   const resolvedName = match ? match[1] : filename;
   const blob = await res.blob();
   return { blob, filename: resolvedName };
+}
+
+export function startMetaJob(req: StartMetaJobRequest): Promise<MetaJobSnapshot> {
+  return fetchJson<MetaJobSnapshot>('/api/meta/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+}
+
+export function fetchCurrentMetaJob(): Promise<{ job: MetaJobSnapshot | null }> {
+  return fetchJson<{ job: MetaJobSnapshot | null }>('/api/meta/jobs/current');
+}
+
+export function fetchMetaJob(id: string): Promise<MetaJobSnapshot> {
+  return fetchJson<MetaJobSnapshot>(`/api/meta/jobs/${encodeURIComponent(id)}`);
+}
+
+export function cancelMetaJob(id: string): Promise<MetaJobSnapshot> {
+  return fetchJson<MetaJobSnapshot>(`/api/meta/jobs/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+  });
+}
+
+export function metaJobEventsUrl(id: string): string {
+  return `/api/meta/jobs/${encodeURIComponent(id)}/events`;
 }

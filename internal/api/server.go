@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"fusionbeat-web-manager/internal/meta"
 	"fusionbeat-web-manager/internal/playlist"
 	"fusionbeat-web-manager/internal/radio"
 )
@@ -26,6 +27,7 @@ const (
 // Config configures the HTTP API and SPA server.
 type Config struct {
 	Radio     radio.RadioClient
+	Meta      *meta.Manager
 	StaticFS  fs.FS
 	Version   string
 	Logger    *slog.Logger
@@ -35,6 +37,7 @@ type Config struct {
 // Server exposes the REST API and embedded frontend SPA.
 type Server struct {
 	radio     radio.RadioClient
+	meta      *meta.Manager
 	staticFS  fs.FS
 	version   string
 	logger    *slog.Logger
@@ -57,8 +60,13 @@ func NewServer(cfg Config) (*Server, error) {
 		cfg.StartedAt = time.Now().UTC()
 	}
 
+	if cfg.Meta == nil {
+		cfg.Meta = meta.NewManager(meta.DefaultConfig())
+	}
+
 	s := &Server{
 		radio:     cfg.Radio,
+		meta:      cfg.Meta,
 		staticFS:  cfg.StaticFS,
 		version:   cfg.Version,
 		logger:    cfg.Logger,
@@ -67,6 +75,13 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	s.routes()
 	return s, nil
+}
+
+// Close stops background jobs owned by the API server.
+func (s *Server) Close() {
+	if s.meta != nil {
+		s.meta.Shutdown()
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +101,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/radio/logos/{name}", s.handleGetLogo)
 	s.mux.HandleFunc("PUT /api/radio/logos/{name}", s.handlePutLogo)
 	s.mux.HandleFunc("DELETE /api/radio/logos/{name}", s.handleDeleteLogo)
+	s.mux.HandleFunc("POST /api/meta/jobs", s.handleStartMetaJob)
+	s.mux.HandleFunc("GET /api/meta/jobs/current", s.handleGetCurrentMetaJob)
+	s.mux.HandleFunc("GET /api/meta/jobs/{id}", s.handleGetMetaJob)
+	s.mux.HandleFunc("GET /api/meta/jobs/{id}/events", s.handleMetaJobEvents)
+	s.mux.HandleFunc("POST /api/meta/jobs/{id}/cancel", s.handleCancelMetaJob)
 	s.mux.HandleFunc("/api/", s.handleAPINotFound)
 	s.mux.HandleFunc("/", s.handleSPA)
 }
