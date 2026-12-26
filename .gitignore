@@ -1,0 +1,7 @@
+bin/
+data/
+fusionbeat-station-manager
+web/node_modules/
+web/dist/
+*.log
+.DS_Store
