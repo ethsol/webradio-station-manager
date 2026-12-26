@@ -5,6 +5,7 @@
 Cross-platform, browser-based station list, metadata, and logo manager with an embedded Go helper server for ESP32-S3 web radios (primarily [FusionBeat](https://github.com/SimZs/FusionBeat/tree/main)).
 
 Repository: <https://github.com/ethsol/webradio-station-manager>
+![WebRadio Station Manager UI](docs/images/main-en.png)
 
 ## Overview
 
@@ -25,6 +26,11 @@ Repository: <https://github.com/ethsol/webradio-station-manager>
 - **Optional stub**: `yobbradio` backend skeleton is kept behind the `ENABLE_YOBBRADIO=false` feature flag and hidden by default.
 
 For detailed protocol, V3 TSV, `map.csv`, and image rules, see [docs/architecture-and-protocol.md](docs/architecture-and-protocol.md).
+
+## Screenshots
+
+### META Manager (Two-Pass ICY / Ogg / Icecast Analyzer)
+![WebRadio Station Manager — META Manager](docs/images/meta-en.png)
 
 ## Installation & Quick Start
 
