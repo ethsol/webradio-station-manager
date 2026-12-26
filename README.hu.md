@@ -6,7 +6,7 @@ Platformfüggetlen, böngészőből használható állomáslista-, metaadat- és
 
 Repó: <https://github.com/ethsol/webradio-station-manager>
 
-![WebRadio Station Manager — Main UI](docs/images/main-hu.png)
+![WebRadio Station Manager — Kezelőfelület](docs/images/main-hu.png)
 
 ## Áttekintés
 
