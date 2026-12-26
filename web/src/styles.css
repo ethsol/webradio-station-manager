@@ -1384,3 +1384,67 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Phase 2: ESP32-S3 mode selector, Radio IP bar & sync progress */
+.radio-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.radio-ip-input {
+  width: 11.5rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+
+.radio-ip-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.radio-ip-input:disabled {
+  opacity: 0.5;
+}
+
+.sync-progress-panel {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-bg);
+}
+
+.sync-progress-panel.sync-completed {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+}
+
+.sync-progress-panel.sync-failed {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.sync-progress-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.5rem;
+}
+
+.card-sub {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.text-danger {
+  color: var(--danger);
+}

@@ -1,6 +1,7 @@
 import { EQUALIZER_GENRES, type Station, type ValidationIssue } from './types';
 
 export const MAX_STATIONS = 512;
+export const MAX_FAVORITES = 96;
 export const MAX_NAME_BYTES = 95;
 export const MAX_URL_BYTES = 255;
 export const MAX_GENRE_BYTES = 15;
@@ -324,6 +325,16 @@ export function validateStation(row: number, station: Station): ValidationIssue[
   return issues;
 }
 
+export function countUniqueFavorites(stations: Station[]): number {
+  const seen = new Set<string>();
+  for (const st of stations) {
+    if (st.favorite && st.url) {
+      seen.add(st.url);
+    }
+  }
+  return seen.size;
+}
+
 export function validateStations(stations: Station[]): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   if (stations.length > MAX_STATIONS) {
@@ -333,6 +344,16 @@ export function validateStations(stations: Station[]): ValidationIssue[] {
       severity: 'error',
       code: 'too_many_stations',
       message: `A lista legfeljebb ${MAX_STATIONS} állomást tartalmazhat (jelenleg: ${stations.length}).`,
+    });
+  }
+  const favCount = countUniqueFavorites(stations);
+  if (favCount > MAX_FAVORITES) {
+    issues.push({
+      row: -1,
+      field: 'favorite',
+      severity: 'error',
+      code: 'too_many_favorites',
+      message: `Legfeljebb ${MAX_FAVORITES} egyedi kedvenc állomás engedélyezett (jelenleg: ${favCount}).`,
     });
   }
   stations.forEach((station, idx) => {

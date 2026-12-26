@@ -17,11 +17,17 @@ import {
   fetchLogoOptions,
   fetchRadioStatus,
   fetchRadioStations,
+  fetchSettings,
   importPlaylistFile,
   logoFileUrl,
   logoJobEventsUrl,
   mergePlaylistFile,
+  saveSettings,
   startLogoJob,
+  startRadioRead,
+  startRadioWrite,
+  syncJobEventsUrl,
+  testRadioConnection,
   writeRadioStations,
 } from './api';
 import {
@@ -37,9 +43,11 @@ import {
   type MergeStrategy,
   type MetaApplyChange,
   type MetaStationInput,
+  type RadioMode,
   type RadioStatus,
   type Station,
   type StationField,
+  type SyncJobSnapshot,
   type ValidationIssue,
 } from './types';
 import { AddStationModal } from './AddStationModal';
@@ -47,7 +55,13 @@ import { LogoOptionsModal } from './LogoOptionsModal';
 import { MetaManagerPanel } from './MetaManagerPanel';
 import { MyOnlineRadioModal } from './MyOnlineRadioModal';
 import { StationLogoModal } from './StationLogoModal';
-import { MAX_NAME_BYTES, MAX_URL_BYTES, validateStations } from './validation';
+import {
+  countUniqueFavorites,
+  MAX_FAVORITES,
+  MAX_NAME_BYTES,
+  MAX_URL_BYTES,
+  validateStations,
+} from './validation';
 
 const MAX_HISTORY = 100;
 
@@ -107,9 +121,26 @@ function formatUptime(seconds: number): string {
   return `${rem}mp`;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+function isSyncJobSnapshot(value: unknown): value is SyncJobSnapshot {
+  return Boolean(value && typeof value === 'object' && 'id' in value && 'phase' in value);
+}
+
 export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [radioStatus, setRadioStatus] = useState<RadioStatus | null>(null);
+  const [radioMode, setRadioMode] = useState<RadioMode>('mock');
+  const [radioIp, setRadioIp] = useState('');
+  const [savedRadioIp, setSavedRadioIp] = useState('');
+  const [testingConn, setTestingConn] = useState(false);
+  const [syncJob, setSyncJob] = useState<SyncJobSnapshot | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const syncEventSourceRef = useRef<EventSource | null>(null);
 
   // History stacks for Undo / Redo
   const [past, setPast] = useState<StationRow[][]>([]);
@@ -285,14 +316,17 @@ export function App() {
     return () => {
       logoEventSourceRef.current?.close();
       logoEventSourceRef.current = null;
+      syncEventSourceRef.current?.close();
+      syncEventSourceRef.current = null;
     };
   }, []);
 
-  const loadFromRadio = useCallback(async (recordHistory = false) => {
+  const loadStaging = useCallback(async (recordHistory = false, showNotice = false) => {
     setLoading(true);
     try {
-      const [h, s, list, logoMapRes, logoOptsRes, currentJobRes] = await Promise.all([
+      const [h, settingsRes, s, list, logoMapRes, logoOptsRes, currentJobRes] = await Promise.all([
         fetchHealth(),
+        fetchSettings().catch(() => null),
         fetchRadioStatus(),
         fetchRadioStations(),
         fetchLogoMap().catch(() => ({ entries: [], files: [], count: 0 })),
@@ -301,7 +335,24 @@ export function App() {
       ]);
       const loadedRows = (list.stations ?? []).map(makeRow);
       setHealth(h);
-      setRadioStatus(s);
+      if (settingsRes) {
+        setRadioMode(settingsRes.radioMode);
+        setRadioIp(settingsRes.radioIp ?? '');
+        setSavedRadioIp(settingsRes.radioIp ?? '');
+        if (settingsRes.lastSyncedAt) {
+          setLastSyncedAt(new Date(settingsRes.lastSyncedAt));
+        }
+        if (settingsRes.lastStatus && settingsRes.radioMode === 'esp32') {
+          setRadioStatus(settingsRes.lastStatus);
+        } else {
+          setRadioStatus(s);
+        }
+        if (settingsRes.syncJob) {
+          setSyncJob(settingsRes.syncJob);
+        }
+      } else {
+        setRadioStatus(s);
+      }
       setLogoEntries(logoMapRes.entries ?? []);
       setLogoFiles(logoMapRes.files ?? []);
       setLogoRevision((r) => r + 1);
@@ -330,10 +381,10 @@ export function App() {
       setServerIssues([]);
       setDirty(false);
       setLastLoaded(new Date());
-      if (recordHistory) {
+      if (showNotice) {
         setNotice({
           kind: 'success',
-          text: `${loadedRows.length} állomás beolvasva a rádióból (${s.mode}).`,
+          text: `${loadedRows.length} állomás beolvasva a helyi munkaterületből (mock).`,
         });
       }
     } catch (err) {
@@ -346,11 +397,182 @@ export function App() {
     }
   }, [connectLogoJobStream]);
 
+  const connectSyncJobStream = useCallback(
+    (jobId: string, op: 'read' | 'write') => {
+      if (syncEventSourceRef.current) {
+        syncEventSourceRef.current.close();
+        syncEventSourceRef.current = null;
+      }
+      const es = new EventSource(syncJobEventsUrl(jobId));
+      syncEventSourceRef.current = es;
+      es.addEventListener('snapshot', (ev) => {
+        try {
+          const snap = JSON.parse((ev as MessageEvent).data) as SyncJobSnapshot;
+          setSyncJob(snap);
+          if (snap.phase === 'completed') {
+            es.close();
+            syncEventSourceRef.current = null;
+            setBusy(false);
+            setLastSyncedAt(new Date());
+            setNotice({ kind: 'success', text: snap.message });
+            if (op === 'read') {
+              void loadStaging(true, false);
+            } else {
+              setDirty(false);
+              setLastLoaded(new Date());
+              void fetchRadioStatus().then(setRadioStatus).catch(() => {});
+              void refreshLogos();
+            }
+          } else if (snap.phase === 'failed') {
+            es.close();
+            syncEventSourceRef.current = null;
+            setBusy(false);
+            setNotice({
+              kind: 'error',
+              text: snap.error || snap.message || 'Rádió szinkronizálási hiba.',
+            });
+            void fetchRadioStatus().then(setRadioStatus).catch(() => {});
+          }
+        } catch {
+          // Ignore malformed SSE payload.
+        }
+      });
+      es.onerror = () => {
+        es.close();
+        syncEventSourceRef.current = null;
+        setBusy(false);
+      };
+    },
+    [loadStaging, refreshLogos]
+  );
+
   useEffect(() => {
-    void loadFromRadio(false);
-  }, [loadFromRadio]);
+    void loadStaging(false, false);
+  }, [loadStaging]);
+
+  // Reattach SSE stream if page reloaded while an ESP32 sync job was running.
+  const reattachedSyncRef = useRef(false);
+  useEffect(() => {
+    if (reattachedSyncRef.current || !syncJob) return;
+    if (syncJob.phase === 'queued' || syncJob.phase === 'running') {
+      reattachedSyncRef.current = true;
+      setBusy(true);
+      connectSyncJobStream(syncJob.id, syncJob.operation);
+    }
+  }, [connectSyncJobStream, syncJob]);
+
+  const persistSettings = useCallback(
+    async (nextMode: RadioMode, nextIp: string): Promise<boolean> => {
+      try {
+        const saved = await saveSettings(nextMode, nextIp);
+        setRadioMode(saved.radioMode);
+        setRadioIp(saved.radioIp ?? '');
+        setSavedRadioIp(saved.radioIp ?? '');
+        if (saved.radioMode === 'esp32' && saved.lastStatus) {
+          setRadioStatus(saved.lastStatus);
+        } else {
+          void fetchRadioStatus().then(setRadioStatus).catch(() => {});
+        }
+        return true;
+      } catch (err) {
+        setNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Beállítások mentése sikertelen.',
+        });
+        return false;
+      }
+    },
+    []
+  );
+
+  const handleModeChange = async (nextMode: RadioMode) => {
+    const ok = await persistSettings(nextMode, radioIp);
+    if (ok) {
+      setNotice({
+        kind: 'info',
+        text:
+          nextMode === 'esp32'
+            ? 'Mód átváltva: ESP32 Rádió. A szerkesztés továbbra is helyben történik, csak Beolvasás/Írás kommunikál a rádióval.'
+            : 'Mód átváltva: Mock (helyi munkaterület).',
+      });
+    }
+  };
+
+  const handleTestConnection = async () => {
+    const trimmed = radioIp.trim();
+    if (!trimmed) {
+      setNotice({
+        kind: 'warning',
+        text: 'Add meg a rádió IP-címét vagy hosztnevét (pl. 192.168.1.50 vagy fusionbeat.local).',
+      });
+      return;
+    }
+    setTestingConn(true);
+    try {
+      const ok = await persistSettings(radioMode, trimmed);
+      if (!ok) return;
+      const status = await testRadioConnection(trimmed);
+      setRadioStatus(status);
+      const freeText = status.storage
+        ? `, szabad LittleFS: ${formatBytes(status.storage.freeBytes)}`
+        : '';
+      const playText = status.playing
+        ? 'Lejátszás'
+        : status.paused
+          ? 'Szünet'
+          : 'Megállítva';
+      setNotice({
+        kind: 'success',
+        text: `Kapcsolat OK (${status.target}) · ${playText}${freeText}.`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'A rádió nem érhető el.',
+      });
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const handleReadFromRadio = async () => {
+    if (radioMode !== 'esp32') {
+      await loadStaging(true, true);
+      return;
+    }
+    if (!radioIp.trim()) {
+      setNotice({
+        kind: 'warning',
+        text: 'Add meg a rádió IP-címét a beolvasás előtt.',
+      });
+      return;
+    }
+    setBusy(true);
+    try {
+      const ok = await persistSettings('esp32', radioIp);
+      if (!ok) {
+        setBusy(false);
+        return;
+      }
+      const res = await startRadioRead(radioIp);
+      if (isSyncJobSnapshot(res)) {
+        setSyncJob(res);
+        connectSyncJobStream(res.id, 'read');
+      } else {
+        await loadStaging(true, true);
+        setBusy(false);
+      }
+    } catch (err) {
+      setBusy(false);
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Beolvasás indítása sikertelen.',
+      });
+    }
+  };
 
   const stations = useMemo(() => stripRows(rows), [rows]);
+  const favoriteCount = useMemo(() => countUniqueFavorites(stations), [stations]);
   const clientIssues = useMemo(() => validateStations(stations), [stations]);
 
   // Combine instant client-side issues with any file-level/parse warnings from the backend.
@@ -656,18 +878,65 @@ export function App() {
   };
 
   const handleWriteToRadio = async () => {
+    if (radioMode !== 'esp32') {
+      setBusy(true);
+      try {
+        await writeRadioStations(stations);
+        const status = await fetchRadioStatus();
+        setRadioStatus(status);
+        setDirty(false);
+        setLastLoaded(new Date());
+        setNotice({
+          kind: 'success',
+          text: `${stations.length} állomás mentve a helyi munkaterületbe (mock).`,
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.issues) {
+          setServerIssues(err.issues);
+        }
+        setNotice({
+          kind: 'error',
+          text:
+            err instanceof Error
+              ? `Mentés sikertelen: ${err.message}`
+              : 'Mentés sikertelen.',
+        });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (!radioIp.trim()) {
+      setNotice({
+        kind: 'warning',
+        text: 'Add meg a rádió IP-címét a feltöltés előtt.',
+      });
+      return;
+    }
+
     setBusy(true);
     try {
-      await writeRadioStations(stations);
-      const status = await fetchRadioStatus();
-      setRadioStatus(status);
-      setDirty(false);
-      setLastLoaded(new Date());
-      setNotice({
-        kind: 'success',
-        text: `${stations.length} állomás mentve a rádióba (${status.mode}).`,
-      });
+      const ok = await persistSettings('esp32', radioIp);
+      if (!ok) {
+        setBusy(false);
+        return;
+      }
+      const res = await startRadioWrite(stations, radioIp);
+      if (isSyncJobSnapshot(res)) {
+        setSyncJob(res);
+        connectSyncJobStream(res.id, 'write');
+      } else {
+        setDirty(false);
+        setLastLoaded(new Date());
+        setBusy(false);
+        setNotice({
+          kind: 'success',
+          text: `${stations.length} állomás elküldve a rádióra.`,
+        });
+      }
     } catch (err) {
+      setBusy(false);
       if (err instanceof ApiError && err.issues) {
         setServerIssues(err.issues);
       }
@@ -675,11 +944,9 @@ export function App() {
         kind: 'error',
         text:
           err instanceof Error
-            ? `Mentés a rádióba sikertelen: ${err.message}`
-            : 'Mentés a rádióba sikertelen.',
+            ? `Írás a rádióra sikertelen: ${err.message}`
+            : 'Írás a rádióra sikertelen.',
       });
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -882,24 +1149,85 @@ export function App() {
   };
 
   const isHealthy = health?.status === 'ok';
+  const syncRunning = syncJob?.phase === 'queued' || syncJob?.phase === 'running';
+  const storageFree = radioStatus?.storage?.freeBytes;
+  const storageLow =
+    radioMode === 'esp32' &&
+    typeof storageFree === 'number' &&
+    storageFree < 64 * 1024;
+  const playbackLabel =
+    radioMode === 'esp32' && radioStatus?.connected
+      ? radioStatus.playing
+        ? 'Lejátszás'
+        : radioStatus.paused
+          ? 'Szünet'
+          : 'Megállítva'
+      : '—';
 
   return (
     <div className="page">
       <header className="header">
         <div>
-          <p className="eyebrow">FusionBeat · 1. Fázis – V3 Állomás-szerkesztő</p>
+          <p className="eyebrow">FusionBeat · 2. Fázis – ESP32-S3 Szinkronizálás</p>
           <h1>Web Station Manager</h1>
         </div>
         <div className="header-actions">
+          <div className="radio-mode-bar" role="group" aria-label="Rádió kapcsolat mód">
+            <select
+              className="select"
+              aria-label="Működési mód"
+              value={radioMode}
+              onChange={(e) => void handleModeChange(e.target.value as RadioMode)}
+              disabled={busy || syncRunning}
+            >
+              <option value="mock">Mock (helyi)</option>
+              <option value="esp32">ESP32 Rádió</option>
+            </select>
+            {radioMode === 'esp32' && (
+              <>
+                <input
+                  type="text"
+                  className="radio-ip-input mono"
+                  value={radioIp}
+                  onChange={(e) => setRadioIp(e.target.value)}
+                  onBlur={() => {
+                    if (radioIp.trim() !== savedRadioIp) {
+                      void persistSettings(radioMode, radioIp);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      void handleTestConnection();
+                    }
+                  }}
+                  placeholder="pl. 192.168.1.50"
+                  aria-label="Radio IP vagy hosztnév"
+                  disabled={busy || syncRunning}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleTestConnection()}
+                  disabled={testingConn || busy || syncRunning}
+                >
+                  {testingConn ? 'Teszt...' : 'Kapcsolat tesztelése'}
+                </button>
+              </>
+            )}
+          </div>
           <span className={`pill ${isHealthy ? 'pill-ok' : 'pill-warn'}`}>
             {loading && !health ? 'Csatlakozás...' : isHealthy ? 'Backend OK' : 'Hiba'}
           </span>
-          {dirty && <span className="pill pill-dirty">Nem mentett módosítások</span>}
+          {dirty && (
+            <span className="pill pill-dirty" title="Helyben módosított, még nem szinkronizált állapot">
+              Nem szinkronizált
+            </span>
+          )}
           <button
             type="button"
             className="btn"
-            onClick={() => void loadFromRadio(true)}
-            disabled={loading || busy}
+            onClick={() => void handleReadFromRadio()}
+            disabled={loading || busy || syncRunning}
           >
             {loading ? 'Beolvasás...' : 'Beolvasás rádióból'}
           </button>
@@ -907,17 +1235,56 @@ export function App() {
             type="button"
             className="btn btn-primary"
             onClick={() => void handleWriteToRadio()}
-            disabled={loading || busy || errorIssues.length > 0}
+            disabled={loading || busy || syncRunning || errorIssues.length > 0}
             title={
               errorIssues.length > 0
-                ? 'Javítsd a validációs hibákat a mentés előtt.'
-                : 'Lista írása a rádióba (MockRadioClient)'
+                ? 'Javítsd a validációs hibákat (pl. max. 96 kedvenc) az írás előtt.'
+                : radioMode === 'esp32'
+                  ? 'Helyi lista és logók szinkronizálása az ESP32 rádióra'
+                  : 'Lista mentése a helyi munkaterületbe (MockRadioClient)'
             }
           >
             Írás rádióra
           </button>
         </div>
       </header>
+
+      {syncJob && (syncRunning || syncJob.phase === 'completed' || syncJob.phase === 'failed') && (
+        <div
+          className={`sync-progress-panel sync-${syncJob.phase}`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="sync-progress-header">
+            <strong>
+              {syncJob.operation === 'read' ? 'Beolvasás rádióból' : 'Írás rádióra'}:{' '}
+              {syncJob.phase === 'running' || syncJob.phase === 'queued'
+                ? 'Folyamatban…'
+                : syncJob.phase === 'completed'
+                  ? 'Kész'
+                  : 'Hiba'}
+            </strong>
+            <span className="muted small">
+              {syncJob.percent}% · {syncJob.message}
+            </span>
+            {!syncRunning && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setSyncJob(null)}
+              >
+                Bezárás
+              </button>
+            )}
+          </div>
+          <div className="progress-track">
+            <div
+              className="progress-fill"
+              style={{ width: `${Math.max(0, Math.min(100, syncJob.percent))}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div className={`alert alert-${notice.kind}`} role="status">
@@ -944,17 +1311,38 @@ export function App() {
         </article>
 
         <article className="card">
-          <span className="card-label">RadioClient mód</span>
-          <strong className="card-value">{radioStatus?.mode ?? '—'}</strong>
+          <span className="card-label">
+            Rádió ({radioMode === 'esp32' ? 'ESP32-S3' : 'Mock'})
+          </span>
+          <strong className="card-value">
+            {radioMode === 'esp32'
+              ? radioStatus?.connected
+                ? playbackLabel
+                : 'Nincs kapcsolat'
+              : 'Helyi staging'}
+          </strong>
           <span className="card-meta">
-            Állapot: {radioStatus?.connected ? 'Kapcsolódva' : 'Nincs kapcsolat'}
+            {radioMode === 'esp32' ? (
+              <>
+                {radioStatus?.stationName ? `${radioStatus.stationName} · ` : ''}
+                {dirty
+                  ? 'Módosítva (szinkronizálatlan)'
+                  : lastSyncedAt
+                    ? `Szinkronban: ${lastSyncedAt.toLocaleTimeString('hu-HU')}`
+                    : 'Nincs még szinkronizálva'}
+              </>
+            ) : (
+              `Helyi szerkesztés · ${dirty ? 'Nem mentett' : 'Mentve'}`
+            )}
           </span>
         </article>
 
         <article className="card">
-          <span className="card-label">Állomások / Állapot</span>
-          <strong className="card-value">{rows.length}</strong>
-          <span className="card-meta">
+          <span className="card-label">Állomások / Kedvencek</span>
+          <strong className="card-value">
+            {rows.length} <span className="card-sub">/ {MAX_FAVORITES} kedv. ({favoriteCount})</span>
+          </strong>
+          <span className={`card-meta ${favoriteCount > MAX_FAVORITES ? 'text-danger' : ''}`}>
             {errorIssues.length > 0
               ? `${errorIssues.length} validációs hiba`
               : warningIssues.length > 0
@@ -964,14 +1352,22 @@ export function App() {
         </article>
 
         <article className="card">
-          <span className="card-label">Logók (PNG / map.csv)</span>
+          <span className="card-label">
+            {radioMode === 'esp32' && radioStatus?.storage
+              ? 'LittleFS tárhely & Logók'
+              : 'Logók (PNG / map.csv)'}
+          </span>
           <strong className="card-value">
-            {logoStats.present} / {rows.length}
+            {radioMode === 'esp32' && radioStatus?.storage
+              ? `${formatBytes(radioStatus.storage.freeBytes)} szabad`
+              : `${logoStats.present} / ${rows.length}`}
           </strong>
-          <span className="card-meta">
-            {logoStats.missing > 0
-              ? `${logoStats.missing} hiányzik · ${logoOptions.size}px ${logoOptions.colorMode}`
-              : `Teljes · ${logoOptions.size}px ${logoOptions.colorMode}`}
+          <span className={`card-meta ${storageLow ? 'text-danger' : ''}`}>
+            {radioMode === 'esp32' && radioStatus?.storage
+              ? `Összesen: ${formatBytes(radioStatus.storage.totalBytes)} · Logók: ${logoStats.present}/${rows.length}${storageLow ? ' · Alacsony (<64 KiB tartalék)!' : ''}`
+              : logoStats.missing > 0
+                ? `${logoStats.missing} hiányzik · ${logoOptions.size}px ${logoOptions.colorMode}`
+                : `Teljes · ${logoOptions.size}px ${logoOptions.colorMode}`}
           </span>
         </article>
       </section>
@@ -1119,7 +1515,11 @@ export function App() {
             </button>
           </div>
           <span className="muted small">
-            Összesen: {rows.length} / 512 · Kijelölve: {selectedCount}
+            Összesen: {rows.length} / 512 · Kedvencek:{' '}
+            <strong className={favoriteCount > MAX_FAVORITES ? 'text-danger' : ''}>
+              {favoriteCount} / {MAX_FAVORITES}
+            </strong>{' '}
+            · Kijelölve: {selectedCount}
           </span>
         </div>
 
@@ -1597,8 +1997,8 @@ export function App() {
       />
 
       <footer className="footer">
-        FusionBeat Web Station Manager · 1. Fázis teljes (V3 lista, META Manager, keresők,
-        logókereső/konverter). A fizikai ESP32 kliens a 2. Fázisban érkezik.
+        FusionBeat Web Station Manager · 2. Fázis (helyi staging szerkesztés + valós ESP32-S3
+        szinkronizálás, V3 + gain passthrough, META Manager, logókereső/konverter).
       </footer>
     </div>
   );

@@ -11,6 +11,16 @@ var (
 	ErrNotFound = errors.New("resource not found")
 	// ErrInvalidName is returned when a logo filename is invalid or unsafe.
 	ErrInvalidName = errors.New("invalid logo filename")
+	// ErrForbidden is returned when the radio rejects a request with 403 or a file is protected.
+	ErrForbidden = errors.New("access forbidden or protected file")
+	// ErrInsufficientStorage is returned when LittleFS lacks space including the 64 KiB reserve.
+	ErrInsufficientStorage = errors.New("insufficient storage on radio")
+	// ErrServiceUnavailable is returned when the radio reports 503 busy.
+	ErrServiceUnavailable = errors.New("radio service unavailable")
+	// ErrPayloadTooLarge is returned when a playlist or logo exceeds the 256 KiB limit.
+	ErrPayloadTooLarge = errors.New("payload too large")
+	// ErrBadRequest is returned when the radio rejects invalid payload data (400).
+	ErrBadRequest = errors.New("bad request")
 )
 
 // Station represents a single FusionBeat V3 station entry:
@@ -33,19 +43,80 @@ type LogoInfo struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// StorageInfo describes LittleFS capacity reported by GET /api/station-logo?list=1.
+type StorageInfo struct {
+	TotalBytes   int64 `json:"totalBytes"`
+	UsedBytes    int64 `json:"usedBytes"`
+	FreeBytes    int64 `json:"freeBytes"`
+	ReserveBytes int64 `json:"reserveBytes"`
+}
+
+// PlayerState captures relevant fields from the ESP32 GET /api/player endpoint.
+type PlayerState struct {
+	Ready            bool   `json:"ready"`
+	Playing          bool   `json:"playing"`
+	Paused           bool   `json:"paused"`
+	Standby          bool   `json:"standby"`
+	Station          int    `json:"station"`
+	Count            int    `json:"count"`
+	Volume           int    `json:"volume"`
+	Muted            bool   `json:"muted"`
+	StationManager   bool   `json:"station_manager"`
+	PlaylistRevision uint32 `json:"playlistRevision"`
+	LogoRevision     uint32 `json:"logoRevision"`
+	StationName      string `json:"stationName"`
+	Artist           string `json:"artist"`
+	Title            string `json:"title"`
+	Codec            string `json:"codec"`
+	WifiSSID         string `json:"wifiSsid"`
+	WifiIP           string `json:"wifiIp"`
+}
+
 // Status reports the current connection state and summary of the radio backend.
 type Status struct {
-	Mode         string    `json:"mode"`
-	Target       string    `json:"target"`
-	Connected    bool      `json:"connected"`
-	StationCount int       `json:"stationCount"`
-	LogoCount    int       `json:"logoCount"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	Mode             string       `json:"mode"`
+	Target           string       `json:"target"`
+	Connected        bool         `json:"connected"`
+	StationCount     int          `json:"stationCount"`
+	LogoCount        int          `json:"logoCount"`
+	UpdatedAt        time.Time    `json:"updatedAt"`
+	Playing          *bool        `json:"playing,omitempty"`
+	Paused           *bool        `json:"paused,omitempty"`
+	StationManager   *bool        `json:"stationManager,omitempty"`
+	StationName      string       `json:"stationName,omitempty"`
+	PlaylistRevision uint32       `json:"playlistRevision,omitempty"`
+	LogoRevision     uint32       `json:"logoRevision,omitempty"`
+	Storage          *StorageInfo `json:"storage,omitempty"`
+	Error            string       `json:"error,omitempty"`
+}
+
+// SyncProgress reports live progress during PullToStaging or PushFromStaging.
+type SyncProgress struct {
+	Operation string `json:"operation"` // "read" or "write"
+	Step      string `json:"step"`
+	Message   string `json:"message"`
+	Current   int    `json:"current"`
+	Total     int    `json:"total"`
+	Percent   int    `json:"percent"`
+}
+
+// SyncResult summarizes a completed Read or Write synchronization with an ESP32 radio.
+type SyncResult struct {
+	Operation    string       `json:"operation"`
+	StationCount int          `json:"stationCount"`
+	LogoCount    int          `json:"logoCount"`
+	Uploaded     int          `json:"uploaded"`
+	Downloaded   int          `json:"downloaded"`
+	Deleted      int          `json:"deleted"`
+	Skipped      int          `json:"skipped"`
+	Storage      *StorageInfo `json:"storage,omitempty"`
+	Player       *PlayerState `json:"player,omitempty"`
+	SyncedAt     time.Time    `json:"syncedAt"`
 }
 
 // RadioClient abstracts communication with a FusionBeat device.
-// Phase 1 uses MockRadioClient backed by local files; Phase 2 will add
-// Esp32RadioClient implementing the same interface.
+// MockRadioClient backs the local staging workspace; Esp32RadioClient talks to
+// the physical FusionBeat ESP32-S3 HTTP server.
 type RadioClient interface {
 	Status(ctx context.Context) (Status, error)
 	ReadStations(ctx context.Context) ([]Station, error)

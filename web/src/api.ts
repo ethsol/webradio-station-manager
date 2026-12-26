@@ -1,4 +1,5 @@
 import type {
+  AppSettingsResponse,
   HealthResponse,
   LogoCandidate,
   LogoJobSnapshot,
@@ -14,11 +15,13 @@ import type {
   ParseResponse,
   RadioBrowserSearchParams,
   RadioBrowserSearchResult,
+  RadioMode,
   RadioStatus,
   StartLogoJobRequest,
   StartMetaJobRequest,
   Station,
   StationsResponse,
+  SyncJobSnapshot,
   ValidationIssue,
 } from './types';
 
@@ -43,8 +46,35 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
   }
 }
 
+const BACKEND_UNREACHABLE_MESSAGE =
+  'A helyi backend szerver nem érhető el vagy megszakadt a kapcsolat.';
+
+function isNetworkFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError') return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err instanceof TypeError ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('network request failed')
+  );
+}
+
+async function safeFetch(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { cache: 'no-store', ...init });
+  } catch (err) {
+    if (isNetworkFetchError(err)) {
+      throw new ApiError(BACKEND_UNREACHABLE_MESSAGE, 0);
+    }
+    throw err;
+  }
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { cache: 'no-store', ...init });
+  const res = await safeFetch(url, init);
   if (!res.ok) {
     throw await parseErrorResponse(res);
   }
@@ -53,6 +83,55 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function fetchHealth(): Promise<HealthResponse> {
   return fetchJson<HealthResponse>('/api/health');
+}
+
+export function fetchSettings(): Promise<AppSettingsResponse> {
+  return fetchJson<AppSettingsResponse>('/api/settings');
+}
+
+export function saveSettings(radioMode: RadioMode, radioIp: string): Promise<AppSettingsResponse> {
+  return fetchJson<AppSettingsResponse>('/api/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ radioMode, radioIp }),
+  });
+}
+
+export function testRadioConnection(radioIp: string): Promise<RadioStatus> {
+  return fetchJson<RadioStatus>('/api/radio/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ radioIp }),
+  });
+}
+
+export function startRadioRead(
+  radioIp?: string
+): Promise<SyncJobSnapshot | { mode: 'mock'; stations: Station[]; count: number }> {
+  return fetchJson('/api/radio/read', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ radioIp: radioIp ?? '' }),
+  });
+}
+
+export function startRadioWrite(
+  stations: Station[],
+  radioIp?: string
+): Promise<SyncJobSnapshot | { mode: 'mock'; stations: Station[]; count: number }> {
+  return fetchJson('/api/radio/write', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ stations, radioIp: radioIp ?? '' }),
+  });
+}
+
+export function fetchCurrentSyncJob(): Promise<{ job: SyncJobSnapshot | null }> {
+  return fetchJson<{ job: SyncJobSnapshot | null }>('/api/radio/sync/current');
+}
+
+export function syncJobEventsUrl(id: string): string {
+  return `/api/radio/sync/${encodeURIComponent(id)}/events`;
 }
 
 export function fetchRadioStatus(): Promise<RadioStatus> {
@@ -99,7 +178,7 @@ export async function exportPlaylist(
   stations: Station[],
   filename = 'fusionbeat_playlist.csv'
 ): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetch('/api/playlist/export', {
+  const res = await safeFetch('/api/playlist/export', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ stations, filename }),
@@ -299,7 +378,7 @@ export async function previewLogo(
   const form = new FormData();
   form.append('file', prepared);
   form.append('options', JSON.stringify(options));
-  const res = await fetch('/api/logos/preview', {
+  const res = await safeFetch('/api/logos/preview', {
     method: 'POST',
     body: form,
     cache: 'no-store',

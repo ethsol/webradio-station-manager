@@ -19,6 +19,8 @@ const (
 
 	// MaxStations matches the firmware playlist row limit.
 	MaxStations = 512
+	// MaxFavorites matches firmware app::FavoritesStore::kMaximumFavorites.
+	MaxFavorites = 96
 	// MaxNameBytes matches net::Station::name capacity (96 bytes including NUL).
 	MaxNameBytes = 95
 	// MaxURLBytes matches net::Station::url capacity (256 bytes including NUL).
@@ -178,6 +180,7 @@ func ValidateStations(stations []radio.Station) ([]ValidationIssue, bool) {
 	for i, st := range stations {
 		issues = append(issues, ValidateStation(i, st)...)
 	}
+	issues = append(issues, validateFavoriteLimit(stations)...)
 	return issues, !hasErrors(issues)
 }
 
@@ -376,6 +379,7 @@ func Parse(raw string) (ParseResult, error) {
 			Message:  fmt.Sprintf("A lista legfeljebb %d állomást tartalmazhat (jelenleg: %d).", MaxStations, len(result.Stations)),
 		})
 	}
+	result.Issues = append(result.Issues, validateFavoriteLimit(result.Stations)...)
 
 	result.RowCount = len(result.Stations)
 	result.Valid = !hasErrors(result.Issues)
@@ -687,6 +691,22 @@ func validateURL(row, line int, field, value string, isStream bool) []Validation
 	}
 
 	return issues
+}
+
+func validateFavoriteLimit(stations []radio.Station) []ValidationIssue {
+	seen := make(map[string]struct{})
+	for _, st := range stations {
+		if st.Favorite && st.URL != "" {
+			seen[st.URL] = struct{}{}
+		}
+	}
+	if len(seen) <= MaxFavorites {
+		return nil
+	}
+	return []ValidationIssue{
+		issue(-1, 0, "favorite", SeverityError, "too_many_favorites",
+			fmt.Sprintf("Legfeljebb %d egyedi kedvenc állomás engedélyezett (jelenleg: %d).", MaxFavorites, len(seen))),
+	}
 }
 
 func validateLearnedGain(row, line int, tenths *int16) []ValidationIssue {

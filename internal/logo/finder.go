@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"fusionbeat-web-manager/internal/meta"
@@ -103,8 +104,33 @@ func (f *Finder) FindCandidatesWithMeta(ctx context.Context, stationName, stream
 		metaID = trimmed
 	}
 
-	// 1. Radio Browser API lookup (byurl first, continuing to name/cleaned-name if favicon is empty).
-	rbCands, rbHomepages := f.searchRadioBrowser(ctx, stationName, streamURL)
+	// 1 & 2. Run Radio Browser first (and MyOnlineRadio in parallel when a numeric MetaSource ID
+	// is explicitly configured). Bounded sub-timeouts ensure slow external hosts cannot stall
+	// candidate discovery past the 15s HTTP handler timeout.
+	var (
+		rbCands     []Candidate
+		rbHomepages []string
+		morCands    []Candidate
+		wg          sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		rbCands, rbHomepages = f.searchRadioBrowser(rbCtx, stationName, streamURL)
+	}()
+	if metaID != "" && f.myOnlineRadio != nil && ctx.Err() == nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			morCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			morCands = f.searchMyOnlineRadio(morCtx, stationName, metaID)
+		}()
+	}
+	wg.Wait()
+
 	hasExactRB := false
 	for _, c := range rbCands {
 		if c.MatchExact {
@@ -116,11 +142,12 @@ func (f *Finder) FindCandidatesWithMeta(ctx context.Context, stationName, stream
 		addHomepage(hp)
 	}
 
-	// 2. MyOnlineRadio lookup: always run when a numeric MetaSource ID is configured,
-	// or when Radio Browser did not yield an exact favicon match.
-	var morCands []Candidate
-	if f.myOnlineRadio != nil && ctx.Err() == nil && (metaID != "" || !hasExactRB) {
-		morCands = f.searchMyOnlineRadio(ctx, stationName, metaID)
+	if metaID == "" && !hasExactRB && f.myOnlineRadio != nil && ctx.Err() == nil {
+		morCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		morCands = f.searchMyOnlineRadio(morCtx, stationName, "")
+		cancel()
+	}
+	if metaID != "" || !hasExactRB {
 		for _, c := range morCands {
 			addCandidate(c)
 		}
@@ -138,19 +165,32 @@ func (f *Finder) FindCandidatesWithMeta(ctx context.Context, stationName, stream
 		addHomepage(origin)
 	}
 
-	// Fetch HTML pages (up to 2 homepages) and extract meta/link icons with station specificity checks.
-	fetched := 0
-	for _, hp := range homepages {
-		if ctx.Err() != nil || fetched >= 2 {
-			break
+	// Fetch HTML pages (up to 2 homepages) concurrently with a short per-page timeout.
+	fetchCount := len(homepages)
+	if fetchCount > 2 {
+		fetchCount = 2
+	}
+	if fetchCount > 0 && ctx.Err() == nil {
+		pageIcons := make([][]Candidate, fetchCount)
+		var htmlWG sync.WaitGroup
+		for i := 0; i < fetchCount; i++ {
+			htmlWG.Add(1)
+			go func(idx int, hp string) {
+				defer htmlWG.Done()
+				hpCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				body, finalURL, err := f.downloader.FetchHTML(hpCtx, hp)
+				if err != nil {
+					return
+				}
+				pageIcons[idx] = ExtractHTMLIconsWithContext(body, finalURL, stationName, hp)
+			}(i, homepages[i])
 		}
-		fetched++
-		body, finalURL, err := f.downloader.FetchHTML(ctx, hp)
-		if err != nil {
-			continue
-		}
-		for _, c := range ExtractHTMLIconsWithContext(body, finalURL, stationName, hp) {
-			addCandidate(c)
+		htmlWG.Wait()
+		for _, icons := range pageIcons {
+			for _, c := range icons {
+				addCandidate(c)
+			}
 		}
 	}
 

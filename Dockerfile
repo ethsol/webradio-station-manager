@@ -38,6 +38,7 @@ WORKDIR /app
 COPY --from=go-builder /out/fusionbeat-station-manager /app/fusionbeat-station-manager
 
 ENV LISTEN_ADDR=:8080 \
+    NO_BROWSER=1 \
     MOCK_RADIO_DIR=/data/mock-radio \
     MOCK_SEED=true
 

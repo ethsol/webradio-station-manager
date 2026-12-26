@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,10 +113,15 @@ func (s *Server) handleLogoCandidates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cands := s.logo.FindCandidatesWithMeta(r.Context(), req.Name, req.URL, req.MetaSource)
+	searchCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	cands := s.logo.FindCandidatesWithMeta(searchCtx, req.Name, req.URL, req.MetaSource)
+	timedOut := errors.Is(searchCtx.Err(), context.DeadlineExceeded)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"candidates": cands,
 		"count":      len(cands),
+		"timedOut":   timedOut,
 	})
 }
 

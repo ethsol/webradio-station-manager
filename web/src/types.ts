@@ -7,6 +7,13 @@ export interface HealthResponse {
   timestamp: string;
 }
 
+export interface StorageInfo {
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  reserveBytes: number;
+}
+
 export interface RadioStatus {
   mode: string;
   target: string;
@@ -14,6 +21,55 @@ export interface RadioStatus {
   stationCount: number;
   logoCount: number;
   updatedAt: string;
+  playing?: boolean;
+  paused?: boolean;
+  stationManager?: boolean;
+  stationName?: string;
+  playlistRevision?: number;
+  logoRevision?: number;
+  storage?: StorageInfo;
+  error?: string;
+}
+
+export type RadioMode = 'mock' | 'esp32';
+
+export interface AppSettingsResponse {
+  radioMode: RadioMode;
+  radioIp: string;
+  lastStatus?: RadioStatus | null;
+  lastSyncedAt?: string | null;
+  syncJob?: SyncJobSnapshot | null;
+}
+
+export type SyncJobPhase = 'queued' | 'running' | 'completed' | 'failed';
+
+export interface SyncResult {
+  operation: 'read' | 'write';
+  stationCount: number;
+  logoCount: number;
+  uploaded: number;
+  downloaded: number;
+  deleted: number;
+  skipped: number;
+  storage?: StorageInfo;
+  syncedAt: string;
+}
+
+export interface SyncJobSnapshot {
+  id: string;
+  operation: 'read' | 'write';
+  target: string;
+  phase: SyncJobPhase;
+  step: string;
+  message: string;
+  current: number;
+  total: number;
+  percent: number;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  result?: SyncResult;
+  error?: string;
 }
 
 export interface Station {

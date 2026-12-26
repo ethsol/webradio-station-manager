@@ -28,6 +28,8 @@ const (
 // Config configures the HTTP API and SPA server.
 type Config struct {
 	Radio         radio.RadioClient
+	Staging       *radio.MockRadioClient
+	SettingsPath  string
 	Meta          *meta.Manager
 	Logo          *logo.Manager
 	RadioBrowser  *meta.RadioBrowserClient
@@ -41,6 +43,8 @@ type Config struct {
 // Server exposes the REST API and embedded frontend SPA.
 type Server struct {
 	radio         radio.RadioClient
+	staging       *radio.MockRadioClient
+	sync          *syncCoordinator
 	meta          *meta.Manager
 	logo          *logo.Manager
 	radioBrowser  *meta.RadioBrowserClient
@@ -83,8 +87,17 @@ func NewServer(cfg Config) (*Server, error) {
 		})
 	}
 
+	staging := cfg.Staging
+	if staging == nil {
+		if m, ok := cfg.Radio.(*radio.MockRadioClient); ok {
+			staging = m
+		}
+	}
+
 	s := &Server{
 		radio:         cfg.Radio,
+		staging:       staging,
+		sync:          newSyncCoordinator(cfg.SettingsPath),
 		meta:          cfg.Meta,
 		logo:          cfg.Logo,
 		radioBrowser:  cfg.RadioBrowser,
@@ -101,6 +114,9 @@ func NewServer(cfg Config) (*Server, error) {
 
 // Close stops background jobs owned by the API server.
 func (s *Server) Close() {
+	if s.sync != nil {
+		s.sync.shutdown()
+	}
 	if s.meta != nil {
 		s.meta.Shutdown()
 	}
@@ -115,7 +131,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	s.mux.HandleFunc("GET /api/radio/status", s.handleRadioStatus)
+	s.mux.HandleFunc("POST /api/radio/test", s.handleRadioTest)
+	s.mux.HandleFunc("POST /api/radio/read", s.handleRadioReadSync)
+	s.mux.HandleFunc("POST /api/radio/write", s.handleRadioWriteSync)
+	s.mux.HandleFunc("GET /api/radio/sync/current", s.handleGetCurrentSyncJob)
+	s.mux.HandleFunc("GET /api/radio/sync/{id}", s.handleGetSyncJob)
+	s.mux.HandleFunc("GET /api/radio/sync/{id}/events", s.handleSyncJobEvents)
 	s.mux.HandleFunc("GET /api/radio/stations", s.handleGetStations)
 	s.mux.HandleFunc("PUT /api/radio/stations", s.handlePutStations)
 	s.mux.HandleFunc("POST /api/playlist/import", s.handlePlaylistImport)
@@ -178,7 +202,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, healthResponse{
 		Status:        "ok",
 		Version:       s.version,
-		RadioMode:     status.Mode,
+		RadioMode:     s.sync.getSettings().RadioMode,
 		Connected:     status.Connected,
 		UptimeSeconds: time.Since(s.startedAt).Seconds(),
 		Timestamp:     time.Now().UTC().Format(time.RFC3339),
@@ -190,6 +214,24 @@ func (s *Server) handleRadioStatus(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeRadioError(w, "get radio status", err)
 		return
+	}
+	cfg := s.sync.getSettings()
+	if cfg.RadioMode == "esp32" {
+		status.Mode = "esp32"
+		status.Target = cfg.RadioIP
+		if last := s.sync.getLastStatus(); last != nil {
+			status.Connected = last.Connected
+			status.Playing = last.Playing
+			status.Paused = last.Paused
+			status.StationManager = last.StationManager
+			status.StationName = last.StationName
+			status.PlaylistRevision = last.PlaylistRevision
+			status.LogoRevision = last.LogoRevision
+			status.Storage = last.Storage
+			status.Error = last.Error
+		} else {
+			status.Connected = false
+		}
 	}
 	writeJSON(w, http.StatusOK, status)
 }
@@ -639,10 +681,18 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeRadioError(w http.ResponseWriter, action string, err error) {
 	switch {
-	case errors.Is(err, radio.ErrInvalidName):
+	case errors.Is(err, radio.ErrInvalidName), errors.Is(err, radio.ErrBadRequest):
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, radio.ErrNotFound):
 		writeJSONError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, radio.ErrForbidden):
+		writeJSONError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, radio.ErrInsufficientStorage):
+		writeJSONError(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, radio.ErrPayloadTooLarge):
+		writeJSONError(w, http.StatusRequestEntityTooLarge, err.Error())
+	case errors.Is(err, radio.ErrServiceUnavailable):
+		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		s.logger.Error("radio client error", "action", action, "error", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal radio error")
