@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -11,12 +12,15 @@ import (
 	"strings"
 	"time"
 
+	"fusionbeat-web-manager/internal/playlist"
 	"fusionbeat-web-manager/internal/radio"
 )
 
 const (
 	maxStationsBodyBytes = 1 << 20   // 1 MiB
 	maxLogoBodyBytes     = 512 << 10 // 512 KiB
+	maxMultipartMemBytes = 2 << 20   // 2 MiB
+	defaultExportName    = "fusionbeat_playlist.csv"
 )
 
 // Config configures the HTTP API and SPA server.
@@ -74,6 +78,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/radio/status", s.handleRadioStatus)
 	s.mux.HandleFunc("GET /api/radio/stations", s.handleGetStations)
 	s.mux.HandleFunc("PUT /api/radio/stations", s.handlePutStations)
+	s.mux.HandleFunc("POST /api/playlist/import", s.handlePlaylistImport)
+	s.mux.HandleFunc("POST /api/playlist/merge", s.handlePlaylistMerge)
+	s.mux.HandleFunc("POST /api/playlist/export", s.handlePlaylistExport)
+	s.mux.HandleFunc("POST /api/playlist/validate", s.handlePlaylistValidate)
 	s.mux.HandleFunc("GET /api/radio/logos", s.handleListLogos)
 	s.mux.HandleFunc("GET /api/radio/logos/{name}", s.handleGetLogo)
 	s.mux.HandleFunc("PUT /api/radio/logos/{name}", s.handlePutLogo)
@@ -159,6 +167,13 @@ func (s *Server) handlePutStations(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "stations array is required")
 		return
 	}
+	if issues, ok := playlist.ValidateStations(payload.Stations); !ok {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":  (&playlist.ValidationError{Issues: issues}).Error(),
+			"issues": issues,
+		})
+		return
+	}
 
 	if err := s.radio.WriteStations(r.Context(), payload.Stations); err != nil {
 		s.writeRadioError(w, "write stations", err)
@@ -168,6 +183,285 @@ func (s *Server) handlePutStations(w http.ResponseWriter, r *http.Request) {
 		Stations: payload.Stations,
 		Count:    len(payload.Stations),
 	})
+}
+
+func (s *Server) handlePlaylistImport(w http.ResponseWriter, r *http.Request) {
+	content, err := readPlaylistContent(w, r)
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "a fájl mérete meghaladja a megengedett 1 MiB-ot")
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	result, err := playlist.Parse(content)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	strict := strings.EqualFold(r.URL.Query().Get("strict"), "true") || r.URL.Query().Get("strict") == "1"
+	if strict && !result.Valid {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":        (&playlist.ValidationError{Issues: result.Issues}).Error(),
+			"stations":     result.Stations,
+			"hasV3Header":  result.HasV3Header,
+			"schemaHeader": result.SchemaHeader,
+			"issues":       result.Issues,
+			"valid":        false,
+			"rowCount":     result.RowCount,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, result)
+}
+
+type mergeResponse struct {
+	Stations   []radio.Station          `json:"stations"`
+	Added      int                      `json:"added"`
+	Skipped    int                      `json:"skipped"`
+	Updated    int                      `json:"updated"`
+	Duplicates []playlist.DuplicateInfo `json:"duplicates"`
+	Issues     []playlist.ValidationIssue `json:"issues"`
+	Valid      bool                     `json:"valid"`
+	RowCount   int                      `json:"rowCount"`
+}
+
+func (s *Server) handlePlaylistMerge(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxStationsBodyBytes*2)
+	defer r.Body.Close()
+
+	var (
+		existing []radio.Station
+		incoming []radio.Station
+		strategy playlist.MergeStrategy
+		issues   []playlist.ValidationIssue
+	)
+
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(maxMultipartMemBytes); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "hibás multipart kérés: "+err.Error())
+			return
+		}
+		strategy = playlist.MergeStrategy(strings.TrimSpace(r.FormValue("strategy")))
+		if rawExisting := strings.TrimSpace(r.FormValue("existing")); rawExisting != "" {
+			if err := json.Unmarshal([]byte(rawExisting), &existing); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "hibás existing JSON mező: "+err.Error())
+				return
+			}
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "hiányzó 'file' mező az összefűzéshez")
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, maxStationsBodyBytes+1))
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "fájl beolvasása sikertelen")
+			return
+		}
+		if len(data) > maxStationsBodyBytes {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "a fájl mérete meghaladja a megengedett 1 MiB-ot")
+			return
+		}
+		parsed, err := playlist.Parse(string(data))
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		incoming = parsed.Stations
+		issues = append(issues, parsed.Issues...)
+	} else {
+		var req struct {
+			Existing []radio.Station        `json:"existing"`
+			Content  string                 `json:"content"`
+			Stations []radio.Station        `json:"stations"`
+			Strategy playlist.MergeStrategy `json:"strategy"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid merge payload: "+err.Error())
+			return
+		}
+		existing = req.Existing
+		strategy = req.Strategy
+		switch {
+		case req.Content != "":
+			parsed, err := playlist.Parse(req.Content)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			incoming = parsed.Stations
+			issues = append(issues, parsed.Issues...)
+		case req.Stations != nil:
+			incoming = req.Stations
+		default:
+			writeJSONError(w, http.StatusBadRequest, "content vagy stations mező megadása kötelező")
+			return
+		}
+	}
+
+	merged := playlist.Merge(existing, incoming, strategy)
+	mergedIssues, valid := playlist.ValidateStations(merged.Stations)
+	// Preserve any parse-level warnings/errors (like extra_columns_ignored) while avoiding duplicates on valid fields.
+	allIssues := make([]playlist.ValidationIssue, 0, len(issues)+len(mergedIssues))
+	for _, it := range issues {
+		if it.Severity == playlist.SeverityWarning || it.Row == -1 {
+			allIssues = append(allIssues, it)
+		}
+	}
+	allIssues = append(allIssues, mergedIssues...)
+
+	writeJSON(w, http.StatusOK, mergeResponse{
+		Stations:   merged.Stations,
+		Added:      merged.Added,
+		Skipped:    merged.Skipped,
+		Updated:    merged.Updated,
+		Duplicates: merged.Duplicates,
+		Issues:     allIssues,
+		Valid:      valid,
+		RowCount:   len(merged.Stations),
+	})
+}
+
+func (s *Server) handlePlaylistExport(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxStationsBodyBytes)
+	defer r.Body.Close()
+
+	var req struct {
+		Stations []radio.Station `json:"stations"`
+		Filename string          `json:"filename"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid export payload: "+err.Error())
+		return
+	}
+	if req.Stations == nil {
+		writeJSONError(w, http.StatusBadRequest, "stations array is required")
+		return
+	}
+
+	tsv, err := playlist.Serialize(req.Stations)
+	if err != nil {
+		var vErr *playlist.ValidationError
+		if errors.As(err, &vErr) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"error":  vErr.Error(),
+				"issues": vErr.Issues,
+			})
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	filename := sanitizeDownloadFilename(req.Filename)
+	w.Header().Set("Content-Type", "text/tab-separated-values; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, tsv)
+}
+
+func (s *Server) handlePlaylistValidate(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxStationsBodyBytes)
+	defer r.Body.Close()
+
+	var req struct {
+		Stations []radio.Station `json:"stations"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid validate payload: "+err.Error())
+		return
+	}
+	if req.Stations == nil {
+		writeJSONError(w, http.StatusBadRequest, "stations array is required")
+		return
+	}
+
+	issues, valid := playlist.ValidateStations(req.Stations)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"valid":  valid,
+		"issues": issues,
+	})
+}
+
+func readPlaylistContent(w http.ResponseWriter, r *http.Request) (string, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxStationsBodyBytes+64*1024)
+	defer r.Body.Close()
+
+	ct := r.Header.Get("Content-Type")
+	switch {
+	case strings.HasPrefix(ct, "multipart/form-data"):
+		if err := r.ParseMultipartForm(maxMultipartMemBytes); err != nil {
+			return "", fmt.Errorf("hibás multipart kérés: %w", err)
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			return "", errors.New("hiányzó 'file' mező az importáláshoz")
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, maxStationsBodyBytes+1))
+		if err != nil {
+			return "", errors.New("fájl beolvasása sikertelen")
+		}
+		if len(data) > maxStationsBodyBytes {
+			return "", &http.MaxBytesError{Limit: maxStationsBodyBytes}
+		}
+		return string(data), nil
+
+	case strings.HasPrefix(ct, "application/json"):
+		var req struct {
+			Content string `json:"content"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			return "", fmt.Errorf("invalid import JSON payload: %w", err)
+		}
+		return req.Content, nil
+
+	default:
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+	}
+}
+
+func sanitizeDownloadFilename(name string) string {
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return defaultExportName
+	}
+	var b strings.Builder
+	for i := 0; i < len(base); i++ {
+		c := base[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+			b.WriteByte(c)
+		}
+	}
+	cleaned := strings.Trim(b.String(), ".")
+	if cleaned == "" {
+		return defaultExportName
+	}
+	if !strings.HasSuffix(strings.ToLower(cleaned), ".csv") && !strings.HasSuffix(strings.ToLower(cleaned), ".tsv") {
+		cleaned += ".csv"
+	}
+	return cleaned
 }
 
 func (s *Server) handleListLogos(w http.ResponseWriter, r *http.Request) {

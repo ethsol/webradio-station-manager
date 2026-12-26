@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -25,21 +26,23 @@ func TestMockRadioClientStationsLifecycle(t *testing.T) {
 		t.Fatalf("expected 0 stations, got %d", len(stations))
 	}
 
+	gain := int16(-25)
 	// Write and read back.
 	want := []Station{
 		{
 			Name:       "Test Radio 1",
 			URL:        "https://example.com/stream1.mp3",
+			Favorite:   true,
 			Genre:      "Rock",
 			MetaSource: "198",
-			Favorite:   true,
 		},
 		{
 			Name:                "Test Radio 2",
 			URL:                 "https://example.com/stream2.mp3",
+			Favorite:            false,
 			Genre:               "Jazz",
-			LearnedGainValid:    true,
-			LearnedGainTenthsDB: -15,
+			MetaSource:          "https://example.com/status-json.xsl?mount=/stream2.mp3",
+			LearnedGainTenthsDB: &gain,
 		},
 	}
 	if err := client.WriteStations(ctx, want); err != nil {
@@ -59,7 +62,7 @@ func TestMockRadioClientStationsLifecycle(t *testing.T) {
 		t.Fatalf("expected %d stations, got %d", len(want), len(got))
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Errorf("station[%d]: got %+v, want %+v", i, got[i], want[i])
 		}
 	}

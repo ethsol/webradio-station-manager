@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"fusionbeat-web-manager/internal/playlist"
 	"fusionbeat-web-manager/internal/radio"
 )
 
@@ -23,8 +25,8 @@ func newTestServer(t *testing.T) (*Server, *radio.MockRadioClient) {
 		t.Fatalf("SeedIfEmpty: %v", err)
 	}
 	staticFS := fstest.MapFS{
-		"index.html":   &fstest.MapFile{Data: []byte("<!doctype html><html><body>SPA</body></html>")},
-		"assets/a.js":  &fstest.MapFile{Data: []byte("console.log('ok');")},
+		"index.html":  &fstest.MapFile{Data: []byte("<!doctype html><html><body>SPA</body></html>")},
+		"assets/a.js": &fstest.MapFile{Data: []byte("console.log('ok');")},
 	}
 	srv, err := NewServer(Config{
 		Radio:    mock,
@@ -87,7 +89,7 @@ func TestStationsEndpoints(t *testing.T) {
 	}
 
 	// Update station list.
-	body := `{"stations":[{"name":"New FM","url":"https://example.com/new.mp3","genre":"Pop"}]}`
+	body := `{"stations":[{"name":"New FM","url":"https://example.com/new.mp3","favorite":true,"genre":"Pop","metaSource":"198"}]}`
 	req := httptest.NewRequest(http.MethodPut, "/api/radio/stations", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -112,11 +114,164 @@ func TestStationsEndpoints(t *testing.T) {
 		t.Fatalf("unexpected updated stations: %+v", updated)
 	}
 
-	// Invalid payload returns 400.
+	// Invalid station fails validation with 422.
+	badStation := `{"stations":[{"name":"Bad","url":"https://example.com/s.mp3","metaSource":"https://u:p@example.com/m"}]}`
+	req = httptest.NewRequest(http.MethodPut, "/api/radio/stations", strings.NewReader(badStation))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for invalid station, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Invalid JSON payload returns 400.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/radio/stations", strings.NewReader(`{"unknown":true}`)))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid payload, got %d", rec.Code)
+	}
+}
+
+func TestPlaylistImportMergeExportEndpoints(t *testing.T) {
+	srv, _ := newTestServer(t)
+
+	sampleTSV := "#FUSIONBEAT_PLAYLIST_V3\nAlpha\thttps://example.org/a.mp3\t1\tPop\t198\t-2.5\nBeta\thttps://example.org/b.mp3\t0\tRock\thttps://example.org/status-json.xsl?mount=/b\n"
+
+	// 1. Multipart import
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, err := mw.CreateFormFile("file", "list.csv")
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	_, _ = fw.Write([]byte(sampleTSV))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/playlist/import", &mpBuf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("multipart import status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var parsed playlist.ParseResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("decode import: %v", err)
+	}
+	if !parsed.Valid || parsed.RowCount != 2 {
+		t.Fatalf("unexpected import result: %+v", parsed)
+	}
+
+	// 2. Strict import rejects invalid META URL with 422.
+	badTSV := "#FUSIONBEAT_PLAYLIST_V3\nBad\thttps://example.org/a.mp3\t0\t\thttps://example.org/s#frag\n"
+	req = httptest.NewRequest(http.MethodPost, "/api/playlist/import?strict=true", strings.NewReader(badTSV))
+	req.Header.Set("Content-Type", "text/tab-separated-values")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on strict import, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Non-strict import returns 200 with valid=false so editor can highlight errors.
+	req = httptest.NewRequest(http.MethodPost, "/api/playlist/import", strings.NewReader(badTSV))
+	req.Header.Set("Content-Type", "text/tab-separated-values")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on non-strict import, got %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("decode non-strict import: %v", err)
+	}
+	if parsed.Valid || len(parsed.Issues) == 0 {
+		t.Fatalf("expected invalid result with issues, got %+v", parsed)
+	}
+
+	// 3. Merge endpoint (deduplication)
+	mergeBody := map[string]any{
+		"existing": []radio.Station{
+			{Name: "Alpha", URL: "https://EXAMPLE.ORG/a.mp3", Favorite: true, Genre: "", MetaSource: ""},
+		},
+		"content":  sampleTSV,
+		"strategy": "fill",
+	}
+	mb, _ := json.Marshal(mergeBody)
+	req = httptest.NewRequest(http.MethodPost, "/api/playlist/merge", bytes.NewReader(mb))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/playlist/merge status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var merged mergeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &merged); err != nil {
+		t.Fatalf("decode merge: %v", err)
+	}
+	if !merged.Valid || merged.Added != 1 || merged.Updated != 1 || merged.RowCount != 2 {
+		t.Fatalf("unexpected merge response: %+v", merged)
+	}
+	if merged.Stations[0].MetaSource != "198" || merged.Stations[0].Genre != "Pop" ||
+		merged.Stations[0].LearnedGainTenthsDB == nil || *merged.Stations[0].LearnedGainTenthsDB != -25 {
+		t.Errorf("expected fill merge to populate empty fields including gain, got %+v", merged.Stations[0])
+	}
+
+	// 4. Export endpoint returns TSV download preserving 6th column only where present
+	exportBody, _ := json.Marshal(map[string]any{
+		"stations": merged.Stations,
+		"filename": "../evil name.csv",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/playlist/export", bytes.NewReader(exportBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/playlist/export status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/tab-separated-values") {
+		t.Errorf("unexpected Content-Type: %q", ct)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, `filename="evilname.csv"`) {
+		t.Errorf("unexpected sanitized Content-Disposition: %q", cd)
+	}
+	if !strings.HasPrefix(rec.Body.String(), "#FUSIONBEAT_PLAYLIST_V3\n") {
+		t.Errorf("exported TSV missing header: %q", rec.Body.String())
+	}
+	exportedLines := strings.Split(strings.TrimSuffix(rec.Body.String(), "\n"), "\n")
+	if len(exportedLines) != 3 {
+		t.Fatalf("expected 3 exported lines, got %d: %q", len(exportedLines), rec.Body.String())
+	}
+	if cols := strings.Split(exportedLines[1], "\t"); len(cols) != 6 || cols[5] != "-2.5" {
+		t.Errorf("expected Alpha row to keep 6th column -2.5, got %q", exportedLines[1])
+	}
+	if cols := strings.Split(exportedLines[2], "\t"); len(cols) != 5 {
+		t.Errorf("expected Beta row to stay 5 columns, got %q", exportedLines[2])
+	}
+
+	// 5. Export rejects invalid stations with 422
+	badExport, _ := json.Marshal(map[string]any{
+		"stations": []radio.Station{{Name: "Bad", URL: "https://example.org/a b.mp3"}},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/playlist/export", bytes.NewReader(badExport))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on invalid export, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Validate endpoint
+	valReq, _ := json.Marshal(map[string]any{
+		"stations": merged.Stations,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/playlist/validate", bytes.NewReader(valReq))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/playlist/validate status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"valid":true`) {
+		t.Fatalf("expected valid:true, got %s", rec.Body.String())
 	}
 }
 

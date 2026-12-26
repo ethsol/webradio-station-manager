@@ -13,17 +13,17 @@ var (
 	ErrInvalidName = errors.New("invalid logo filename")
 )
 
-// Station represents a single FusionBeat radio station entry.
-// The fields mirror FusionBeat V3 station metadata so the V3 TSV parser
-// can be plugged in directly in the next step.
+// Station represents a single FusionBeat V3 station entry:
+// Name, URL, Favorite (0/1), Genre, MetaSource (META ID / URL),
+// plus the optional firmware 6th column LearnedGainTenthsDB (-150..60, i.e. -15.0..+6.0 dB)
+// preserved as a passthrough field when present.
 type Station struct {
 	Name                string `json:"name"`
 	URL                 string `json:"url"`
-	Genre               string `json:"genre,omitempty"`
-	MetaSource          string `json:"metaSource,omitempty"`
-	Favorite            bool   `json:"favorite,omitempty"`
-	LearnedGainValid    bool   `json:"learnedGainValid,omitempty"`
-	LearnedGainTenthsDB int16  `json:"learnedGainTenthsDb,omitempty"`
+	Favorite            bool   `json:"favorite"`
+	Genre               string `json:"genre"`
+	MetaSource          string `json:"metaSource"`
+	LearnedGainTenthsDB *int16 `json:"learnedGainTenthsDb,omitempty"`
 }
 
 // LogoInfo describes a station logo stored on the radio (or mock storage).
