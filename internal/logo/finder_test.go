@@ -478,3 +478,64 @@ func TestFinderGenericPortalDetection(t *testing.T) {
 		t.Fatalf("expected own-domain station homepage og:image not flagged generic, got %+v", ownDomainCands)
 	}
 }
+
+func TestFinderTuneInSearchAndDownloadFallbacks(t *testing.T) {
+	if got := buildTuneInQuery(".TESZT Radioparadise (FLAC)"); got != "Radio Paradise" {
+		t.Errorf("buildTuneInQuery = %q, want %q", got, "Radio Paradise")
+	}
+	if got := buildTuneInQuery("ParkFM"); got != "Park FM" {
+		t.Errorf("buildTuneInQuery(ParkFM) = %q, want %q", got, "Park FM")
+	}
+
+	tiURL := "https://cdn-profiles.tunein.com/s15877/images/logoq.png?t=1"
+	alts := TuneInDownloadCandidates(tiURL)
+	if len(alts) < 4 {
+		t.Fatalf("expected TuneIn alternate CDN URLs, got %+v", alts)
+	}
+	if !strings.HasPrefix(alts[0], "http://cdn-profiles.tunein.com/") {
+		t.Errorf("expected https://*.tunein.com normalized to http://, got %q", alts[0])
+	}
+	if alts[1] != "http://cdn-radiotime-logos.tunein.com/s15877d.png" {
+		t.Errorf("unexpected fallback[1]: %q", alts[1])
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Search.ashx" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"body": []map[string]any{
+					{
+						"type": "link",
+						"text": "Group",
+						"children": []map[string]any{
+							{
+								"type":     "audio",
+								"guide_id": "s15877",
+								"text":     "Retro Rádió",
+								"image":    "https://cdn-profiles.tunein.com/s15877/images/logoq.png",
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cfg := Config{
+		RadioBrowserURL: "",
+		TuneInSearchURL: srv.URL + "/Search.ashx",
+		ImageSearchURL:  "",
+		DownloadTimeout: 2 * time.Second,
+	}
+	finder := NewFinder(cfg, NewDownloader(cfg))
+	cands := finder.FindCandidates(context.Background(), "Retro Rádió", "")
+	if len(cands) == 0 || cands[0].Source != SourceTuneIn || !cands[0].MatchExact {
+		t.Fatalf("expected exact TuneIn candidate, got %+v", cands)
+	}
+	if !strings.HasPrefix(cands[0].URL, "http://") {
+		t.Errorf("expected TuneIn image URL normalized to http://, got %q", cands[0].URL)
+	}
+}

@@ -30,6 +30,7 @@ const (
 	DefaultWorkers         = 4
 	DefaultUserAgent          = "FusionBeatStationManager/0.7"
 	DefaultRadioBrowserURL    = "https://de1.api.radio-browser.info"
+	DefaultTuneInSearchURL    = "https://opml.radiotime.com/Search.ashx"
 	DefaultImageSearchURL     = "https://commons.wikimedia.org/w/api.php"
 	DefaultImageSearchTimeout = 4 * time.Second
 )
@@ -176,6 +177,7 @@ type SourceKind string
 
 const (
 	SourceRadioBrowser  SourceKind = "radio_browser"
+	SourceTuneIn        SourceKind = "tunein"
 	SourceMyOnlineRadio SourceKind = "myonlineradio"
 	SourceImageSearch   SourceKind = "image_search"
 	SourceHTMLMeta      SourceKind = "html_meta"
@@ -223,6 +225,7 @@ type StationMappingStatus struct {
 // Config configures the logo finder, downloader, and job manager.
 type Config struct {
 	RadioBrowserURL    string
+	TuneInSearchURL    string
 	MyOnlineRadio      *meta.MyOnlineRadioClient
 	ImageSearchURL     string
 	ImageSearchTimeout time.Duration
@@ -239,6 +242,9 @@ type Config struct {
 func (c Config) withDefaults() Config {
 	if c.RadioBrowserURL == "" {
 		c.RadioBrowserURL = DefaultRadioBrowserURL
+	}
+	if c.TuneInSearchURL == "" {
+		c.TuneInSearchURL = DefaultTuneInSearchURL
 	}
 	if c.ImageSearchTimeout <= 0 {
 		if c.DownloadTimeout > 0 && c.DownloadTimeout < DefaultImageSearchTimeout {
@@ -289,26 +295,39 @@ const (
 	ResultFailed    ResultStatus = "failed"
 )
 
+// CandidateAttempt records the outcome of trying to download/decode/save a single logo candidate.
+type CandidateAttempt struct {
+	URL        string     `json:"url"`
+	Source     SourceKind `json:"source"`
+	Label      string     `json:"label"`
+	FinalHost  string     `json:"finalHost,omitempty"`
+	FinalURL   string     `json:"finalUrl,omitempty"`
+	StatusCode int        `json:"statusCode,omitempty"`
+	Stage      string     `json:"stage"` // "download" | "decode" | "save"
+	Error      string     `json:"error"`
+}
+
 // StationResult reports the outcome of searching and processing one station's logo.
 type StationResult struct {
-	RowID      string       `json:"rowId,omitempty"`
-	Index      int          `json:"index"`
-	Name       string       `json:"name"`
-	URL        string       `json:"url"`
-	Status     ResultStatus `json:"status"`
-	Filename   string       `json:"filename,omitempty"`
-	SourceURL  string       `json:"sourceUrl,omitempty"`
-	SourceKind SourceKind   `json:"sourceKind,omitempty"`
-	SizeBytes  int          `json:"sizeBytes,omitempty"`
-	Width      int          `json:"width,omitempty"`
-	Height     int          `json:"height,omitempty"`
-	ColorMode  ColorMode    `json:"colorMode,omitempty"`
-	Candidates    []Candidate       `json:"candidates,omitempty"`
-	Message       string            `json:"message,omitempty"`
-	MessageCode   string            `json:"messageCode,omitempty"`
-	MessageParams map[string]string `json:"messageParams,omitempty"`
-	Error         string            `json:"error,omitempty"`
-	Completed     bool              `json:"completed"`
+	RowID         string             `json:"rowId,omitempty"`
+	Index         int                `json:"index"`
+	Name          string             `json:"name"`
+	URL           string             `json:"url"`
+	Status        ResultStatus       `json:"status"`
+	Filename      string             `json:"filename,omitempty"`
+	SourceURL     string             `json:"sourceUrl,omitempty"`
+	SourceKind    SourceKind         `json:"sourceKind,omitempty"`
+	SizeBytes     int                `json:"sizeBytes,omitempty"`
+	Width         int                `json:"width,omitempty"`
+	Height        int                `json:"height,omitempty"`
+	ColorMode     ColorMode          `json:"colorMode,omitempty"`
+	Candidates    []Candidate        `json:"candidates,omitempty"`
+	Attempts      []CandidateAttempt `json:"attempts,omitempty"`
+	Message       string             `json:"message,omitempty"`
+	MessageCode   string             `json:"messageCode,omitempty"`
+	MessageParams map[string]string  `json:"messageParams,omitempty"`
+	Error         string             `json:"error,omitempty"`
+	Completed     bool               `json:"completed"`
 }
 
 // JobPhase describes the lifecycle of a logo batch job.
@@ -353,6 +372,9 @@ func (s *JobSnapshot) clone() JobSnapshot {
 		rc := r
 		if len(r.Candidates) > 0 {
 			rc.Candidates = append([]Candidate(nil), r.Candidates...)
+		}
+		if len(r.Attempts) > 0 {
+			rc.Attempts = append([]CandidateAttempt(nil), r.Attempts...)
 		}
 		if len(r.MessageParams) > 0 {
 			params := make(map[string]string, len(r.MessageParams))

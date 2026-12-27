@@ -8,11 +8,20 @@ import (
 	"unicode"
 )
 
+// MaxMapLineBytes matches FusionBeat firmware stationlogo.cpp (lines >= 511 bytes are discarded).
+const MaxMapLineBytes = 510
+
 // MapEntry matches a single line in /edgefs/data/images/stations/map.csv.
-// Firmware supports both "station_name\tfilename.png" and "station_name\turl\tfilename.png".
+// Firmware supports:
+//   - "station_name\tsource_url\tfilename.png" (3-column)
+//   - "station_name\tsource_url\t" (3-column remote-only)
+//   - "station_name\tsource_url" (2-column remote-only)
+//   - "station_name\tfilename.png" (legacy 2-column)
 type MapEntry struct {
 	StationName string `json:"stationName"`
+	SourceURL   string `json:"sourceUrl,omitempty"`
 	Filename    string `json:"filename"`
+	RemoteOnly  bool   `json:"remoteOnly,omitempty"`
 }
 
 // protectedLegacyImages match protectedLegacyStationImage in firmware/src/net/playlist_web.cpp.
@@ -161,7 +170,8 @@ func slugifyASCII(s string) string {
 	return strings.Trim(b.String(), "_-")
 }
 
-// ParseMap parses map.csv following firmware/src/media/station_artwork.cpp parseMapLine rules.
+// ParseMap parses map.csv following firmware/src/media/station_artwork.cpp parseMapLine rules,
+// preserving source URLs on 3-column entries and remote-only entries.
 func ParseMap(data []byte) []MapEntry {
 	s := string(data)
 	s = strings.TrimPrefix(s, "\xef\xbb\xbf") // UTF-8 BOM
@@ -181,26 +191,45 @@ func ParseMap(data []byte) []MapEntry {
 			continue
 		}
 		name := NormalizeStationKey(parts[0])
+		if name == "" || len(name) > MaxStationNameBytes {
+			continue
+		}
 		second := strings.TrimSpace(parts[1])
+		sourceURL := ""
 		filename := ""
 		if len(parts) >= 3 {
+			if isRemoteHTTPURL(second) {
+				sourceURL = second
+			}
 			filename = strings.TrimSpace(parts[2])
-		} else if !isRemoteHTTPURL(second) {
+		} else if isRemoteHTTPURL(second) {
+			sourceURL = second
+			filename = ""
+		} else {
 			filename = second
 		}
-		if name == "" || len(name) > MaxStationNameBytes || filename == "" || filename == MapFilename || !IsValidLogoFilename(filename) {
+		remoteOnly := filename == ""
+		if remoteOnly {
+			if sourceURL == "" {
+				continue
+			}
+		} else if filename == MapFilename || !IsValidLogoFilename(filename) {
 			continue
 		}
 		entries = append(entries, MapEntry{
 			StationName: name,
+			SourceURL:   sourceURL,
 			Filename:    filename,
+			RemoteOnly:  remoteOnly,
 		})
 	}
 	return entries
 }
 
-// FormatMap serializes entries into firmware-compatible UTF-8 TSV map.csv format:
-// station_name\tfilename.png\n
+// FormatMap serializes entries into firmware-compatible UTF-8 TSV map.csv format,
+// preserving the 3-column form ("station_name\tsource_url\tfilename.png") whenever a
+// source URL is present and fits within MaxMapLineBytes, and remote-only rows as
+// "station_name\tsource_url\t".
 func FormatMap(entries []MapEntry) []byte {
 	var b strings.Builder
 	seen := make(map[string]bool, len(entries))
@@ -210,24 +239,51 @@ func FormatMap(entries []MapEntry) []byte {
 			break
 		}
 		name := NormalizeStationKey(entry.StationName)
+		sourceURL := strings.TrimSpace(entry.SourceURL)
 		filename := strings.TrimSpace(entry.Filename)
 		if name == "" || len(name) > MaxStationNameBytes {
 			continue
 		}
-		// Never emit tabs/newlines in map keys.
-		if strings.ContainsAny(name, "\t\r\n") {
+		// Never emit tabs/newlines in map keys or URLs.
+		if strings.ContainsAny(name, "\t\r\n") || strings.ContainsAny(sourceURL, "\t\r\n") {
 			continue
 		}
-		if filename == "" || filename == MapFilename || !IsValidLogoFilename(filename) {
+		if sourceURL != "" && !isRemoteHTTPURL(sourceURL) {
+			sourceURL = ""
+		}
+		if entry.RemoteOnly || filename == "" {
+			if sourceURL == "" {
+				continue
+			}
+			line := name + "\t" + sourceURL + "\t"
+			if len(line) > MaxMapLineBytes || seen[name] {
+				continue
+			}
+			seen[name] = true
+			b.WriteString(line)
+			b.WriteByte('\n')
+			count++
+			continue
+		}
+		if filename == MapFilename || !IsValidLogoFilename(filename) {
 			continue
 		}
 		if seen[name] {
 			continue
 		}
+		var line string
+		if sourceURL != "" {
+			cand := name + "\t" + sourceURL + "\t" + filename
+			if len(cand) <= MaxMapLineBytes {
+				line = cand
+			} else {
+				line = name + "\t" + filename
+			}
+		} else {
+			line = name + "\t" + filename
+		}
 		seen[name] = true
-		b.WriteString(name)
-		b.WriteByte('\t')
-		b.WriteString(filename)
+		b.WriteString(line)
 		b.WriteByte('\n')
 		count++
 	}
@@ -236,17 +292,24 @@ func FormatMap(entries []MapEntry) []byte {
 
 // LookupFilename matches firmware StationArtworkService::findFilename:
 // exact byte match first, then ASCII case-insensitive match.
+// Remote-only entries (no local PNG filename) return ("", false).
 func LookupFilename(entries []MapEntry, stationName string) (string, bool) {
 	key := NormalizeStationKey(stationName)
 	if key == "" {
 		return "", false
 	}
 	for _, e := range entries {
+		if e.RemoteOnly || e.Filename == "" {
+			continue
+		}
 		if e.StationName == key {
 			return e.Filename, true
 		}
 	}
 	for _, e := range entries {
+		if e.RemoteOnly || e.Filename == "" {
+			continue
+		}
 		if strings.EqualFold(e.StationName, key) && isASCII(e.StationName) && isASCII(key) {
 			return e.Filename, true
 		}
@@ -254,7 +317,8 @@ func LookupFilename(entries []MapEntry, stationName string) (string, bool) {
 	return "", false
 }
 
-// UpsertMapEntry inserts or replaces the filename for stationName in entries.
+// UpsertMapEntry inserts or replaces the filename for stationName in entries,
+// preserving any existing SourceURL on the matching entry.
 func UpsertMapEntry(entries []MapEntry, stationName, filename string) []MapEntry {
 	key := NormalizeStationKey(stationName)
 	out := make([]MapEntry, 0, len(entries)+1)
@@ -262,7 +326,12 @@ func UpsertMapEntry(entries []MapEntry, stationName, filename string) []MapEntry
 	for _, e := range entries {
 		if e.StationName == key || (isASCII(e.StationName) && isASCII(key) && strings.EqualFold(e.StationName, key)) {
 			if !replaced {
-				out = append(out, MapEntry{StationName: key, Filename: filename})
+				out = append(out, MapEntry{
+					StationName: key,
+					SourceURL:   e.SourceURL,
+					Filename:    filename,
+					RemoteOnly:  false,
+				})
 				replaced = true
 			}
 			continue
@@ -271,6 +340,41 @@ func UpsertMapEntry(entries []MapEntry, stationName, filename string) []MapEntry
 	}
 	if !replaced {
 		out = append(out, MapEntry{StationName: key, Filename: filename})
+	}
+	return out
+}
+
+// UpsertMapEntryWithSource inserts or replaces the filename and sourceURL for stationName.
+// Non-HTTP(S) sourceURL values are cleared.
+func UpsertMapEntryWithSource(entries []MapEntry, stationName, filename, sourceURL string) []MapEntry {
+	key := NormalizeStationKey(stationName)
+	cleanURL := strings.TrimSpace(sourceURL)
+	if !isRemoteHTTPURL(cleanURL) {
+		cleanURL = ""
+	}
+	out := make([]MapEntry, 0, len(entries)+1)
+	replaced := false
+	for _, e := range entries {
+		if e.StationName == key || (isASCII(e.StationName) && isASCII(key) && strings.EqualFold(e.StationName, key)) {
+			if !replaced {
+				out = append(out, MapEntry{
+					StationName: key,
+					SourceURL:   cleanURL,
+					Filename:    filename,
+					RemoteOnly:  false,
+				})
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, e)
+	}
+	if !replaced {
+		out = append(out, MapEntry{
+			StationName: key,
+			SourceURL:   cleanURL,
+			Filename:    filename,
+		})
 	}
 	return out
 }
@@ -298,13 +402,16 @@ func RemoveMapEntry(entries []MapEntry, stationName string) ([]MapEntry, string,
 func UsedFilenames(entries []MapEntry) map[string]bool {
 	used := make(map[string]bool, len(entries))
 	for _, e := range entries {
-		used[strings.ToLower(e.Filename)] = true
+		if e.Filename != "" {
+			used[strings.ToLower(e.Filename)] = true
+		}
 	}
 	return used
 }
 
 func isRemoteHTTPURL(s string) bool {
-	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+	lower := strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 func isASCII(s string) bool {

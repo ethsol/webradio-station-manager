@@ -2,6 +2,7 @@ package logo
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -226,16 +227,61 @@ func TestProcessColorDepthAndFitModes(t *testing.T) {
 		t.Errorf("cover mode corner expected opaque, got alpha=%d", a)
 	}
 
-	// Reject unsupported formats and invalid options.
+	// Reject unsupported/corrupt formats and invalid options.
 	if _, err := Process([]byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), DefaultOptions()); !errors.Is(err, ErrUnsupportedFormat) {
 		t.Errorf("expected ErrUnsupportedFormat for SVG, got %v", err)
 	}
-	webpFake := append([]byte("RIFF\x20\x00\x00\x00WEBP"), make([]byte, 16)...)
-	if _, err := Process(webpFake, DefaultOptions()); !errors.Is(err, ErrUnsupportedFormat) {
-		t.Errorf("expected ErrUnsupportedFormat for WebP, got %v", err)
+	webpCorrupt := append([]byte("RIFF\x20\x00\x00\x00WEBP"), make([]byte, 16)...)
+	if _, err := Process(webpCorrupt, DefaultOptions()); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Errorf("expected ErrUnsupportedFormat for corrupt WebP, got %v", err)
 	}
 	if _, err := Process(src, Options{Size: 512, Fit: FitContain, ColorMode: ColorPalette256, Quality: 80}); !errors.Is(err, ErrInvalidOptions) {
 		t.Errorf("expected ErrInvalidOptions for size > 256, got %v", err)
+	}
+}
+
+func TestProcessWebPLosslessAndLossy(t *testing.T) {
+	// 32x32 RGBA lossless (VP8L) WebP with transparent border.
+	const losslessB64 = "UklGRlgAAABXRUJQVlA4TEsAAAAvH8AHEBcgEEjCH2hYgWxynPwXoEAgCWt/ohHmP+DegYIAQBJPkhP4Zd4ErAUR/Z+A8n6Ff2mNAAIDmHsKUN8YwNxbACvQGvmfngMA"
+	// 32x32 RGB lossy (VP8) WebP.
+	const lossyB64 = "UklGRl4BAABXRUJQVlA4IFIBAADQDACdASogACAAPm00lkgkIyIhKAgAgA2JbACdMoRwN4t+RnMd7NthtAHmCcAf0n7gPcB/IOcA/qG6A+0D3/+kA/u/+A9VX+wewB6AHkzfs98D/7GftV7HZMcZ78y0JTKfq+IJfkwYXzJOqrTNKJAA/v98Mv/VPs/6oVfMJEZRerjV+2faXaM0iOhzBmvb/luEJs/DiPX+a1/BZ/nqJkUVCT3iEC8THExGc0LJCyP3mndfjbqSFhMvrhdmwU4zHcmR3UimmByC/i0ExtJ13watfExAZl0S3xnY02yH8YvExGBLbI+Egvv2h/L33LF9Z9f2i3H8ec+AJA+TrWf3bE4NRdV5uoGUWVY0iDJxMcYsYEQsQcIC9fFDQzjLC1toTmGME1NsHXGLX1Gqodq8MplQqo6WONMQWjxYEKiU/GDpZ/SfVzTQ4nrwZYZVKVNHHbEAAA=="
+
+	for _, tc := range []struct {
+		name             string
+		b64              string
+		checkTransparent bool
+	}{
+		{"lossless_rgba", losslessB64, true},
+		{"lossy_vp8", lossyB64, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := base64.StdEncoding.DecodeString(tc.b64)
+			if err != nil {
+				t.Fatalf("base64 decode: %v", err)
+			}
+			res, err := Process(raw, DefaultOptions())
+			if err != nil {
+				t.Fatalf("Process(%s WebP): %v", tc.name, err)
+			}
+			if res.SourceFormat != "webp" {
+				t.Errorf("SourceFormat = %q, want webp", res.SourceFormat)
+			}
+			if res.SourceWidth != 32 || res.SourceHeight != 32 {
+				t.Errorf("source dims = %dx%d, want 32x32", res.SourceWidth, res.SourceHeight)
+			}
+			if res.Width != ArtworkDimension || res.Height != ArtworkDimension {
+				t.Errorf("output dims = %dx%d, want %dx%d", res.Width, res.Height, ArtworkDimension, ArtworkDimension)
+			}
+			img, err := png.Decode(bytes.NewReader(res.Data))
+			if err != nil {
+				t.Fatalf("png.Decode output: %v", err)
+			}
+			if tc.checkTransparent {
+				if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+					t.Errorf("expected transparent corner preserved from lossless WebP, got alpha=%d", a)
+				}
+			}
+		})
 	}
 }
 

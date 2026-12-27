@@ -302,41 +302,91 @@ func TestParseEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("v3 7th column triggers warning while keeping 6th gain", func(t *testing.T) {
-		raw := "#FUSIONBEAT_PLAYLIST_V3\nSeven\thttps://a.org/s.mp3\t1\tRock\t198\t+1.5\textra\n"
+	t.Run("v3 7th column preserved alongside 6th gain", func(t *testing.T) {
+		raw := "#FUSIONBEAT_PLAYLIST_V3\nSeven\thttps://a.org/s.mp3\t1\tRock\t198\t+1.5\textra1\textra2\n"
 		res, err := Parse(raw)
 		if err != nil {
 			t.Fatalf("Parse error: %v", err)
 		}
-		if !res.Valid {
-			t.Fatalf("expected extra 7th column to warn only, got issues: %+v", res.Issues)
-		}
-		if len(res.Issues) != 1 || res.Issues[0].Severity != SeverityWarning || res.Issues[0].Code != "extra_columns_ignored" {
-			t.Fatalf("unexpected issues: %+v", res.Issues)
+		if !res.Valid || len(res.Issues) != 0 {
+			t.Fatalf("expected valid playlist preserving extension fields without warnings, got issues: %+v", res.Issues)
 		}
 		if res.Stations[0].LearnedGainTenthsDB == nil || *res.Stations[0].LearnedGainTenthsDB != 15 {
 			t.Fatalf("expected +15 tenths dB preserved, got %v", res.Stations[0].LearnedGainTenthsDB)
+		}
+		if !reflect.DeepEqual(res.Stations[0].ExtraFields, []string{"extra1", "extra2"}) {
+			t.Fatalf("expected extra fields preserved, got %+v", res.Stations[0].ExtraFields)
 		}
 		out, err := Serialize(res.Stations)
 		if err != nil {
 			t.Fatalf("Serialize error: %v", err)
 		}
-		if !strings.Contains(out, "\t+1.5\n") || strings.Contains(out, "extra") {
-			t.Fatalf("expected 6-column export without 7th column: %q", out)
+		if !strings.Contains(out, "\t+1.5\textra1\textra2\n") {
+			t.Fatalf("expected 8-column export preserving extra fields: %q", out)
 		}
 	})
 
-	t.Run("v2 extra 6th column triggers warning and is ignored", func(t *testing.T) {
+	t.Run("v3 more than 10 extra columns warns and keeps first 10", func(t *testing.T) {
+		extras := make([]string, 12)
+		for i := range extras {
+			extras[i] = "e"
+		}
+		raw := "#FUSIONBEAT_PLAYLIST_V3\nMany\thttps://a.org/s.mp3\t0\t\t\t\t" + strings.Join(extras, "\t") + "\n"
+		res, err := Parse(raw)
+		if err != nil {
+			t.Fatalf("Parse error: %v", err)
+		}
+		if !res.Valid {
+			t.Fatalf("expected valid with warning, got issues: %+v", res.Issues)
+		}
+		if len(res.Stations[0].ExtraFields) != MaxExtraFields {
+			t.Fatalf("expected %d extra fields preserved, got %d", MaxExtraFields, len(res.Stations[0].ExtraFields))
+		}
+		if len(res.Issues) != 1 || res.Issues[0].Code != "extra_columns_ignored" {
+			t.Fatalf("expected extra_columns_ignored warning, got %+v", res.Issues)
+		}
+	})
+
+	t.Run("v2 extra 6th column preserved and not parsed as gain", func(t *testing.T) {
 		raw := "#FUSIONBEAT_PLAYLIST_V2\nLegacy\thttps://a.org/s.mp3\t1\tRock\t198\tlegacy_ext\n"
 		res, err := Parse(raw)
 		if err != nil {
 			t.Fatalf("Parse error: %v", err)
 		}
-		if !res.Valid || len(res.Issues) != 1 || res.Issues[0].Code != "extra_columns_ignored" {
+		if !res.Valid || len(res.Issues) != 0 {
 			t.Fatalf("unexpected V2 issues: %+v", res.Issues)
 		}
 		if res.Stations[0].LearnedGainTenthsDB != nil {
 			t.Fatalf("V2 must not interpret 6th column as learned gain")
+		}
+		if !reflect.DeepEqual(res.Stations[0].ExtraFields, []string{"legacy_ext"}) {
+			t.Fatalf("expected legacy_ext preserved, got %+v", res.Stations[0].ExtraFields)
+		}
+	})
+
+	t.Run("comma and semicolon delimiters and headerless col3 tolerance", func(t *testing.T) {
+		csvRaw := "Name,URL,Notes\nAlpha,https://a.org/1.mp3,some note\nBeta,https://a.org/2.mp3,1\n"
+		res, err := Parse(csvRaw)
+		if err != nil {
+			t.Fatalf("Parse CSV error: %v", err)
+		}
+		if !res.Valid || res.RowCount != 2 {
+			t.Fatalf("expected valid 2-row CSV import, got valid=%v count=%d issues=%+v", res.Valid, res.RowCount, res.Issues)
+		}
+		if res.Stations[0].Favorite {
+			t.Errorf("expected headerless non-0/1 col3 to be treated as non-favorite")
+		}
+		if !res.Stations[1].Favorite {
+			t.Errorf("expected col3='1' to be treated as favorite")
+		}
+
+		semiRaw := "Gamma;https://a.org/3.mp3;0;Rock\nDelta;https://a.org/4.mp3;1;Pop\n"
+		sres, err := Parse(semiRaw)
+		if err != nil {
+			t.Fatalf("Parse semicolon error: %v", err)
+		}
+		if !sres.Valid || sres.RowCount != 2 || sres.Stations[0].Genre != "Rock" || sres.Stations[1].Genre != "Pop" {
+			t.Fatalf("unexpected semicolon parse: %+v", sres)
 		}
 	})
 

@@ -268,8 +268,32 @@ func (c *Esp32RadioClient) runWithSession(ctx context.Context, fn func() error) 
 		}
 	}()
 
-	fnErr = fn()
+	fnErr = c.waitForSessionReady(ctx, 25*time.Second)
+	if fnErr == nil {
+		fnErr = fn()
+	}
 	return fnErr
+}
+
+// waitForSessionReady polls GET /api/player until the radio reports station_manager==true
+// and playback has finished stopping, matching FusionBeat's editing session contract.
+func (c *Esp32RadioClient) waitForSessionReady(ctx context.Context, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		state, err := c.GetPlayer(ctx)
+		if err != nil {
+			return fmt.Errorf("player state check failed while preparing editing session: %w", err)
+		}
+		if state.StationManager && !state.Playing {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("radio did not finish stopping playback for Station Manager access")
+		}
+		if err := sleepWithCtx(ctx, 120*time.Millisecond); err != nil {
+			return err
+		}
+	}
 }
 
 // GetPlayer queries GET /api/player on the ESP32 radio.
@@ -515,11 +539,34 @@ func (c *Esp32RadioClient) DeleteLogo(ctx context.Context, name string) error {
 	return mapEsp32HTTPError(resp.StatusCode, body, "DELETE "+endpoint)
 }
 
+// PullOptions configures PullToStagingWithOptions behavior.
+type PullOptions struct {
+	// Force bypasses the local size+manifest hash cache and re-downloads every PNG from the radio.
+	Force bool
+}
+
+// PushOptions configures PushFromStagingWithOptions behavior.
+type PushOptions struct {
+	// Force bypasses the local size+manifest hash cache and re-uploads every PNG to the radio.
+	Force bool
+}
+
 // PullToStaging reads the playlist, logo list, map.csv and missing/changed PNG logos
 // from the ESP32 radio into staging within a station-manager begin/end session.
 func (c *Esp32RadioClient) PullToStaging(
 	ctx context.Context,
 	staging *MockRadioClient,
+	progress func(SyncProgress),
+) (SyncResult, error) {
+	return c.PullToStagingWithOptions(ctx, staging, PullOptions{}, progress)
+}
+
+// PullToStagingWithOptions reads the playlist, logo list, map.csv and PNG logos from the ESP32
+// radio into staging within a station-manager begin/end session.
+func (c *Esp32RadioClient) PullToStagingWithOptions(
+	ctx context.Context,
+	staging *MockRadioClient,
+	opts PullOptions,
 	progress func(SyncProgress),
 ) (SyncResult, error) {
 	if staging == nil {
@@ -609,22 +656,24 @@ func (c *Esp32RadioClient) PullToStaging(
 			stepIdx++
 			pct := calcPercent(25, 90, stepIdx, max(1, totalItems))
 
-			// Reuse local staging file only if exact size and manifest hash match.
-			if localData, _, readErr := staging.ReadLogo(ctx, info.Name); readErr == nil && int64(len(localData)) == info.Size {
-				localHash := sha256Hex(localData)
-				if prev, ok := manifest[info.Name]; ok && prev.Size == info.Size && prev.SHA256 == localHash {
-					result.Skipped++
-					newManifest[info.Name] = prev
-					emit(SyncProgress{
-						Operation: "read",
-						Step:      "logo-up-to-date",
-						Message:   fmt.Sprintf("Logo up to date: %s (%d/%d)", info.Name, stepIdx, totalItems),
-						Params:    map[string]string{"filename": info.Name},
-						Current:   stepIdx,
-						Total:     totalItems,
-						Percent:   pct,
-					})
-					continue
+			// Reuse local staging file only if not forcing full re-read and exact size + manifest hash match.
+			if !opts.Force {
+				if localData, _, readErr := staging.ReadLogo(ctx, info.Name); readErr == nil && int64(len(localData)) == info.Size {
+					localHash := sha256Hex(localData)
+					if prev, ok := manifest[info.Name]; ok && prev.Size == info.Size && prev.SHA256 == localHash {
+						result.Skipped++
+						newManifest[info.Name] = prev
+						emit(SyncProgress{
+							Operation: "read",
+							Step:      "logo-up-to-date",
+							Message:   fmt.Sprintf("Logo up to date: %s (%d/%d)", info.Name, stepIdx, totalItems),
+							Params:    map[string]string{"filename": info.Name},
+							Current:   stepIdx,
+							Total:     totalItems,
+							Percent:   pct,
+						})
+						continue
+					}
 				}
 			}
 
@@ -686,15 +735,27 @@ func (c *Esp32RadioClient) PullToStaging(
 // PushFromStaging validates the playlist, logos, and estimated LittleFS capacity (with 64 KiB
 // reserve) BEFORE opening a session, then sequentially uploads to the ESP32 radio:
 //  1. POST /api/station-manager "begin" (with periodic lease refresh)
-//  2. DELETE orphan .png files (never map.csv or plmode*.png)
+//  2. DELETE true orphan .png files (neither in active map.csv nor in new map.csv; never map.csv or plmode*.png)
 //  3. POST new/modified .png files
-//  4. POST map.csv LAST (triggers ReloadStationLogos)
+//  4. POST map.csv LAST among logos (triggers ReloadStationLogos)
 //  5. POST /api/playlist (V3 + 6th gain column)
-//  6. POST /api/station-manager "end" (always runs, even on error)
+//  6. DELETE obsolete .png files no longer referenced by the committed new map.csv
+//  7. POST /api/station-manager "end" (always runs, even on error)
 func (c *Esp32RadioClient) PushFromStaging(
 	ctx context.Context,
 	stations []Station,
 	staging *MockRadioClient,
+	progress func(SyncProgress),
+) (SyncResult, error) {
+	return c.PushFromStagingWithOptions(ctx, stations, staging, PushOptions{}, progress)
+}
+
+// PushFromStagingWithOptions performs a safe atomic upload to the ESP32 radio with optional forced re-upload.
+func (c *Esp32RadioClient) PushFromStagingWithOptions(
+	ctx context.Context,
+	stations []Station,
+	staging *MockRadioClient,
+	opts PushOptions,
 	progress func(SyncProgress),
 ) (SyncResult, error) {
 	if staging == nil {
@@ -783,6 +844,17 @@ func (c *Esp32RadioClient) PushFromStaging(
 		}
 	}
 
+	// Read currently active map.csv on the radio so images referenced by it stay
+	// protected until the new map.csv has been committed (write safety).
+	oldMapFiles := make(map[string]string)
+	if oldMapBytes, _, oldMapErr := c.ReadLogo(ctx, Esp32MapFilename); oldMapErr != nil {
+		if !errors.Is(oldMapErr, ErrNotFound) {
+			return result, fmt.Errorf("failed to read active radio map.csv: %w", oldMapErr)
+		}
+	} else {
+		oldMapFiles = extractMapFilenames(oldMapBytes)
+	}
+
 	// Check current radio files & LittleFS storage BEFORE starting the modal session.
 	emit(SyncProgress{Operation: "write", Step: "check-storage", Message: "Checking radio LittleFS storage...", Percent: 10})
 	remoteLogos, storage, err := c.ListLogosWithStorage(ctx)
@@ -792,30 +864,54 @@ func (c *Esp32RadioClient) PushFromStaging(
 	result.Storage = storage
 
 	remoteByName := make(map[string]LogoInfo, len(remoteLogos))
+	remoteByLower := make(map[string]LogoInfo, len(remoteLogos))
 	for _, rl := range remoteLogos {
 		remoteByName[rl.Name] = rl
+		remoteByLower[strings.ToLower(rl.Name)] = rl
 	}
 
-	// Compute orphans to delete (NEVER map.csv, NEVER plmode*.png).
+	// Compute true pre-upload orphans (neither referenced by active radio map.csv nor part
+	// of the new set) and post-commit obsolete files (in old active set but absent from new set).
+	// NEVER delete map.csv or plmode*.png.
 	localNamesLower := make(map[string]bool, len(localPNGData))
 	for name := range localPNGData {
 		localNamesLower[strings.ToLower(name)] = true
 	}
-	var orphans []LogoInfo
+	var predelete []LogoInfo
+	var postdelete []LogoInfo
+	postSeen := make(map[string]bool)
 	for _, rl := range remoteLogos {
 		if IsProtectedLogoName(rl.Name) {
 			continue
 		}
-		if !strings.HasSuffix(strings.ToLower(rl.Name), ".png") {
+		lower := strings.ToLower(rl.Name)
+		if !strings.HasSuffix(lower, ".png") {
 			continue
 		}
-		if !localNamesLower[strings.ToLower(rl.Name)] {
-			orphans = append(orphans, rl)
+		if localNamesLower[lower] {
+			continue
+		}
+		if _, inActiveMap := oldMapFiles[lower]; inActiveMap {
+			postdelete = append(postdelete, rl)
+			postSeen[lower] = true
+		} else {
+			predelete = append(predelete, rl)
 		}
 	}
-	sort.Slice(orphans, func(i, j int) bool { return orphans[i].Name < orphans[j].Name })
+	// Defensive: also check active map references that might differ in casing.
+	for lower, refName := range oldMapFiles {
+		if IsProtectedLogoName(refName) || localNamesLower[lower] || postSeen[lower] {
+			continue
+		}
+		if info, ok := remoteByLower[lower]; ok && strings.HasSuffix(lower, ".png") {
+			postdelete = append(postdelete, info)
+			postSeen[lower] = true
+		}
+	}
+	sort.Slice(predelete, func(i, j int) bool { return predelete[i].Name < predelete[j].Name })
+	sort.Slice(postdelete, func(i, j int) bool { return postdelete[i].Name < postdelete[j].Name })
 
-	// Determine which PNGs actually need uploading (skip unchanged files matching size AND manifest hash).
+	// Determine which PNGs actually need uploading (skip unchanged files matching size AND manifest hash unless forced).
 	manifest := loadSyncManifest(staging.dir)
 	var toUpload []string
 	var skippedNames []string
@@ -828,24 +924,27 @@ func (c *Esp32RadioClient) PushFromStaging(
 	for _, name := range localNamesSorted {
 		data := localPNGData[name]
 		localHash := sha256Hex(data)
-		if remoteInfo, exists := remoteByName[name]; exists && remoteInfo.Size == int64(len(data)) {
-			if prev, ok := manifest[name]; ok && prev.Size == int64(len(data)) && prev.SHA256 == localHash {
-				skippedNames = append(skippedNames, name)
-				continue
+		if !opts.Force {
+			if remoteInfo, exists := remoteByName[name]; exists && remoteInfo.Size == int64(len(data)) {
+				if prev, ok := manifest[name]; ok && prev.Size == int64(len(data)) && prev.SHA256 == localHash {
+					skippedNames = append(skippedNames, name)
+					continue
+				}
 			}
 		}
 		toUpload = append(toUpload, name)
 	}
 
-	// Estimate LittleFS space with 64 KiB write reserve.
+	// Estimate LittleFS space following the exact upload order (only predelete frees space
+	// before upload; postdelete files remain on disk until after map.csv commits).
 	if storage != nil {
-		if err := estimateLittleFSCapacity(storage, orphans, toUpload, localPNGData, remoteByName, mapBytes, playlistPayload); err != nil {
+		if err := estimateLittleFSCapacity(storage, predelete, toUpload, localPNGData, remoteByName, mapBytes, playlistPayload); err != nil {
 			return result, err
 		}
 	}
 
-	// Total sequential steps: orphans + toUpload PNGs + map.csv + playlist.
-	totalSteps := len(orphans) + len(toUpload) + 2
+	// Total sequential steps: predelete + toUpload PNGs + map.csv + playlist + postdelete.
+	totalSteps := len(predelete) + len(toUpload) + 2 + len(postdelete)
 	stepIdx := 0
 
 	newManifest := make(map[string]manifestEntry, len(localPNGData)+1)
@@ -854,8 +953,8 @@ func (c *Esp32RadioClient) PushFromStaging(
 	}
 
 	err = c.runWithSession(ctx, func() error {
-		// 2) Delete orphan PNGs one by one.
-		for _, orph := range orphans {
+		// 2) Delete true orphan PNGs (neither in active map.csv nor in new map.csv).
+		for _, orph := range predelete {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -939,6 +1038,31 @@ func (c *Esp32RadioClient) PushFromStaging(
 			return fmt.Errorf("failed to upload station list: %w", err)
 		}
 
+		// 6) Only AFTER map.csv and playlist are committed, delete obsolete PNGs that
+		// belonged to the previous active map but are no longer referenced by the new map.
+		for _, obs := range postdelete {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if IsProtectedLogoName(obs.Name) {
+				continue
+			}
+			stepIdx++
+			emit(SyncProgress{
+				Operation: "write",
+				Step:      "delete-obsolete",
+				Message:   fmt.Sprintf("Removing obsolete logo: %s (%d/%d)", obs.Name, stepIdx, totalSteps),
+				Params:    map[string]string{"filename": obs.Name},
+				Current:   stepIdx,
+				Total:     totalSteps,
+				Percent:   calcPercent(15, 95, stepIdx, max(1, totalSteps)),
+			})
+			if err := c.DeleteLogo(ctx, obs.Name); err != nil && !errors.Is(err, ErrNotFound) {
+				return fmt.Errorf("failed to remove obsolete logo (%s): %w", obs.Name, err)
+			}
+			result.Deleted++
+		}
+
 		return nil
 	})
 	if err != nil {
@@ -963,9 +1087,18 @@ func (c *Esp32RadioClient) PushFromStaging(
 	return result, nil
 }
 
+const littlefsBlockSize = 4096
+
+func littlefsBlocks(size int64) int64 {
+	if size <= 0 {
+		return littlefsBlockSize
+	}
+	return ((size + littlefsBlockSize - 1) / littlefsBlockSize) * littlefsBlockSize
+}
+
 func estimateLittleFSCapacity(
 	storage *StorageInfo,
-	orphans []LogoInfo,
+	predelete []LogoInfo,
 	toUpload []string,
 	localPNGData map[string][]byte,
 	remoteByName map[string]LogoInfo,
@@ -973,21 +1106,27 @@ func estimateLittleFSCapacity(
 	playlistPayload []byte,
 ) error {
 	simFree := storage.FreeBytes
-	for _, orph := range orphans {
-		simFree += orph.Size
+	for _, orph := range predelete {
+		simFree += littlefsBlocks(orph.Size)
 	}
 
 	// Check each upload step mirrors firmware's hasFilesystemWriteCapacity(tempBytes):
 	// temp file is written BEFORE the old file is replaced.
+	// LittleFS allocates files in whole 4 KiB blocks.
 	checkWrite := func(label string, newSize, oldSize int64) error {
-		needed := newSize + Esp32WriteReserveBytes
+		tempAlloc := littlefsBlocks(newSize)
+		needed := tempAlloc + Esp32WriteReserveBytes
 		if simFree < needed {
 			return fmt.Errorf(
 				"%w: insufficient LittleFS storage to write %s (estimated free: %s, required with 64 KiB reserve: %s)",
 				ErrInsufficientStorage, label, formatBytes(simFree), formatBytes(needed),
 			)
 		}
-		simFree = simFree - newSize + oldSize
+		var oldAlloc int64
+		if oldSize > 0 {
+			oldAlloc = littlefsBlocks(oldSize)
+		}
+		simFree = simFree - tempAlloc + oldAlloc
 		return nil
 	}
 
@@ -1064,6 +1203,22 @@ func ParsePlaylistV3(raw []byte) ([]Station, error) {
 				}
 			}
 		}
+		if len(cols) > 6 && hasV3 {
+			extras := cols[6:]
+			if len(extras) > 10 {
+				extras = extras[:10]
+			}
+			hasExtra := false
+			for _, v := range extras {
+				if v != "" {
+					hasExtra = true
+					break
+				}
+			}
+			if hasExtra {
+				st.ExtraFields = append([]string(nil), extras...)
+			}
+		}
 		stations = append(stations, st)
 	}
 	return stations, nil
@@ -1112,14 +1267,24 @@ func BuildValidatedPlaylistV3(stations []Station) ([]byte, error) {
 		b.WriteString(st.Genre)
 		b.WriteByte('\t')
 		b.WriteString(st.MetaSource)
-		if st.LearnedGainTenthsDB != nil {
-			v := *st.LearnedGainTenthsDB
-			if v < -150 || v > 60 {
-				return nil, fmt.Errorf("%w: row %d - invalid learned gain (%.1f dB)", ErrBadRequest, i+1, float64(v)/10.0)
-			}
-			gainCount++
+		if st.LearnedGainTenthsDB != nil || len(st.ExtraFields) > 0 {
 			b.WriteByte('\t')
-			b.WriteString(fmt.Sprintf("%+.1f", float64(v)/10.0))
+			if st.LearnedGainTenthsDB != nil {
+				v := *st.LearnedGainTenthsDB
+				if v < -150 || v > 60 {
+					return nil, fmt.Errorf("%w: row %d - invalid learned gain (%.1f dB)", ErrBadRequest, i+1, float64(v)/10.0)
+				}
+				gainCount++
+				b.WriteString(fmt.Sprintf("%+.1f", float64(v)/10.0))
+			}
+			for j, val := range st.ExtraFields {
+				if j >= 10 {
+					break
+				}
+				b.WriteByte('\t')
+				clean := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(val, "\t", " "), "\r", " "), "\n", " ")
+				b.WriteString(clean)
+			}
 		}
 		b.WriteByte('\n')
 	}

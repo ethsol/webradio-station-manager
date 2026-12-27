@@ -110,6 +110,9 @@ func newMockESP32(t *testing.T) *mockESP32 {
 				return
 			}
 			m.player.StationManager = action == "begin"
+			if action == "begin" {
+				m.player.Playing = false
+			}
 			m.events = append(m.events, "POST /api/station-manager:"+action)
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte("Queued"))
@@ -329,10 +332,13 @@ func TestEsp32ReadAndWriteOrderAndProtection(t *testing.T) {
 		t.Fatalf("unexpected write result: %+v", writeRes)
 	}
 
-	// Check exact event sequence: begin -> DELETE orphan -> POST petofi -> POST map.csv -> POST /api/playlist -> end.
+	// Check exact event sequence:
+	// pre-flight read active map.csv + list -> begin -> DELETE true orphan -> POST petofi -> POST map.csv -> POST /api/playlist -> end.
 	wantEvents := []string{
+		"GET /api/station-logo?name=map.csv",
 		"GET /api/station-logo?list=1",
 		"POST /api/station-manager:begin",
+		"GET /api/player",
 		"DELETE /api/station-logo:orphan.png",
 		"POST /api/station-logo:petofi.png",
 		"POST /api/station-logo:map.csv",
@@ -446,6 +452,103 @@ func TestEsp32ErrorHandlingAndEndSessionGuaranteed(t *testing.T) {
 	err = client.BeginSession(ctx)
 	if !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden on 403, got %v", err)
+	}
+}
+
+func TestEsp32ActiveMapProtectedUntilPostCommitAndForcePull(t *testing.T) {
+	ctx := context.Background()
+	esp := newMockESP32(t)
+
+	esp.playlistRaw = "#FUSIONBEAT_PLAYLIST_V3\nOldStation\thttps://example.org/old.mp3\t0\t\t\n"
+	esp.logos["map.csv"] = []byte("OldStation\told_active.png\n")
+	esp.logos["old_active.png"] = makeTestPNG("AAA111") // same length as replacement below
+	esp.logos["orphan.png"] = makeTestPNG("true-orphan")
+
+	staging, err := NewMockRadioClient(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMockRadioClient: %v", err)
+	}
+
+	client, err := NewEsp32RadioClient(Esp32Config{
+		BaseURL:    esp.server.URL,
+		RetryDelay: 1 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEsp32RadioClient: %v", err)
+	}
+
+	// First pull caches old_active.png into staging + manifest.
+	if _, err := client.PullToStaging(ctx, staging, nil); err != nil {
+		t.Fatalf("initial PullToStaging: %v", err)
+	}
+
+	// Mutate old_active.png on the radio to a DIFFERENT payload with the EXACT SAME BYTE SIZE.
+	esp.mu.Lock()
+	esp.logos["old_active.png"] = makeTestPNG("BBB222")
+	esp.mu.Unlock()
+
+	// Normal pull skips both PNGs because size + local manifest hash match.
+	normalPull, err := client.PullToStaging(ctx, staging, nil)
+	if err != nil {
+		t.Fatalf("normal PullToStaging: %v", err)
+	}
+	if normalPull.Skipped != 2 {
+		t.Fatalf("expected normal pull to skip 2 unchanged-size files, got %+v", normalPull)
+	}
+
+	// Forced pull re-downloads it despite matching size!
+	forcedPull, err := client.PullToStagingWithOptions(ctx, staging, PullOptions{Force: true}, nil)
+	if err != nil {
+		t.Fatalf("forced PullToStaging: %v", err)
+	}
+	if forcedPull.Skipped != 0 || forcedPull.Downloaded < 2 {
+		t.Fatalf("expected forced pull to re-download all files, got %+v", forcedPull)
+	}
+	gotBytes, _, err := staging.ReadLogo(ctx, "old_active.png")
+	if err != nil || !bytes.Equal(gotBytes, makeTestPNG("BBB222")) {
+		t.Fatalf("expected forced pull to update old_active.png content, got %q (err=%v)", string(gotBytes), err)
+	}
+
+	// Now replace map.csv with new_station.png (dropping old_active.png).
+	// orphan.png MUST be deleted before upload; old_active.png MUST be deleted AFTER map.csv + playlist!
+	if err := staging.WriteLogo(ctx, "new_station.png", makeTestPNG("new-station-logo")); err != nil {
+		t.Fatalf("staging.WriteLogo(new_station): %v", err)
+	}
+	if err := staging.WriteLogo(ctx, "map.csv", []byte("NewStation\tnew_station.png\n")); err != nil {
+		t.Fatalf("staging.WriteLogo(map): %v", err)
+	}
+	esp.mu.Lock()
+	esp.events = nil
+	esp.mu.Unlock()
+
+	newStations := []Station{{Name: "NewStation", URL: "https://example.org/new.mp3"}}
+	writeRes, err := client.PushFromStaging(ctx, newStations, staging, nil)
+	if err != nil {
+		t.Fatalf("PushFromStaging: %v", err)
+	}
+	if writeRes.Deleted != 2 || writeRes.Uploaded != 1 {
+		t.Fatalf("expected 2 deletes (1 pre + 1 post) and 1 upload, got %+v", writeRes)
+	}
+
+	wantEvents := []string{
+		"GET /api/station-logo?name=map.csv",
+		"GET /api/station-logo?list=1",
+		"POST /api/station-manager:begin",
+		"GET /api/player",
+		"DELETE /api/station-logo:orphan.png",
+		"POST /api/station-logo:new_station.png",
+		"POST /api/station-logo:map.csv",
+		"POST /api/playlist",
+		"DELETE /api/station-logo:old_active.png",
+		"POST /api/station-manager:end",
+		"GET /api/station-logo?list=1",
+		"GET /api/player",
+	}
+	esp.mu.Lock()
+	gotEvents := append([]string(nil), esp.events...)
+	esp.mu.Unlock()
+	if !reflect.DeepEqual(gotEvents, wantEvents) {
+		t.Fatalf("write safety event order mismatch:\n got: %v\nwant: %v", gotEvents, wantEvents)
 	}
 }
 

@@ -34,6 +34,7 @@ import {
   formatErrorWithLabel,
   I18nProvider,
   LanguageDropdown,
+  LOGO_SOURCE_LABELS,
   RADIO_MODE_LABELS,
   translateLogoResultMessage,
   translateSyncJobMessage,
@@ -99,11 +100,14 @@ function makeRow(station: Station): StationRow {
   if (typeof station.learnedGainTenthsDb === 'number') {
     row.learnedGainTenthsDb = station.learnedGainTenthsDb;
   }
+  if (Array.isArray(station.extraFields) && station.extraFields.length > 0) {
+    row.extraFields = [...station.extraFields];
+  }
   return row;
 }
 
 function stripRows(rows: StationRow[]): Station[] {
-  return rows.map(({ name, url, favorite, genre, metaSource, learnedGainTenthsDb }) => {
+  return rows.map(({ name, url, favorite, genre, metaSource, learnedGainTenthsDb, extraFields }) => {
     const st: Station = {
       name,
       url,
@@ -113,6 +117,9 @@ function stripRows(rows: StationRow[]): Station[] {
     };
     if (typeof learnedGainTenthsDb === 'number') {
       st.learnedGainTenthsDb = learnedGainTenthsDb;
+    }
+    if (Array.isArray(extraFields) && extraFields.length > 0) {
+      st.extraFields = [...extraFields];
     }
     return st;
   });
@@ -232,6 +239,7 @@ function AppInner() {
   }>({ open: false, stationName: '', streamUrl: '' });
   const [logoJob, setLogoJob] = useState<LogoJobSnapshot | null>(null);
   const [logoJobExpanded, setLogoJobExpanded] = useState(true);
+  const [forceRead, setForceRead] = useState(false);
   const logoEventSourceRef = useRef<EventSource | null>(null);
 
   const openInputRef = useRef<HTMLInputElement>(null);
@@ -688,7 +696,7 @@ function AppInner() {
         setBusy(false);
         return;
       }
-      const res = await startRadioRead(radioIp);
+      const res = await startRadioRead(radioIp, forceRead);
       if (isSyncJobSnapshot(res)) {
         setSyncJob(res);
         connectSyncJobStream(res.id, 'read');
@@ -1490,6 +1498,23 @@ function AppInner() {
               {tr('Nem szinkronizált', 'Unsynced')}
             </span>
           )}
+          {radioMode === 'fusionbeat' && (
+            <label
+              className="force-read-toggle muted small"
+              title={tr(
+                'Minden logó újra letöltése a rádióról méret-/hash-cache kihagyásával',
+                'Re-download all logos from the radio, bypassing the size/hash cache'
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={forceRead}
+                onChange={(e) => setForceRead(e.target.checked)}
+                disabled={loading || busy || syncRunning}
+              />
+              {tr('Teljes újraolvasás', 'Force re-read')}
+            </label>
+          )}
           <button
             type="button"
             className="btn"
@@ -1950,26 +1975,51 @@ function AppInner() {
                     >
                       {translateLogoResultMessage(lang, r)}
                     </span>
-                    {r.status === 'suggested' && r.candidates && r.candidates.length > 0 && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          const matchingRow = rows.find((row) => row.id === r.rowId) ?? rows[r.index];
-                          const info = logoLookup(r.name);
-                          setStationLogoModal({
-                            open: true,
-                            stationName: r.name,
-                            streamUrl: r.url,
-                            metaSource: matchingRow?.metaSource || undefined,
-                            filename: info?.info ? info.filename : undefined,
-                            size: info?.info?.size,
-                            initialCandidates: r.candidates,
-                          });
-                        }}
-                      >
-                        {tr(`Kiválasztás (${r.candidates.length})`, `Choose (${r.candidates.length})`)}
-                      </button>
+                    {(r.status === 'suggested' || r.status === 'not_found' || r.status === 'failed') &&
+                      r.candidates &&
+                      r.candidates.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            const matchingRow = rows.find((row) => row.id === r.rowId) ?? rows[r.index];
+                            const info = logoLookup(r.name);
+                            setStationLogoModal({
+                              open: true,
+                              stationName: r.name,
+                              streamUrl: r.url,
+                              metaSource: matchingRow?.metaSource || undefined,
+                              filename: info?.info ? info.filename : undefined,
+                              size: info?.info?.size,
+                              initialCandidates: r.candidates,
+                            });
+                          }}
+                        >
+                          {tr(`Kiválasztás (${r.candidates.length})`, `Choose (${r.candidates.length})`)}
+                        </button>
+                      )}
+                    {r.attempts && r.attempts.length > 0 && (
+                      <details className="logo-attempts-details">
+                        <summary className="muted small">
+                          {tr(
+                            `Próba részletek (${r.attempts.length})`,
+                            `Attempt details (${r.attempts.length})`
+                          )}
+                        </summary>
+                        <ul className="logo-attempts-list">
+                          {r.attempts.map((a, aIdx) => (
+                            <li key={`${a.url}-${aIdx}`} className="mono small">
+                              <span className="pill pill-source">
+                                {LOGO_SOURCE_LABELS[lang][a.source] ?? a.source}
+                              </span>{' '}
+                              <span>{a.finalHost || a.url}</span>
+                              {a.statusCode ? <span> · HTTP {a.statusCode}</span> : null}
+                              <span> · {a.stage}</span>
+                              <span className="muted"> — {a.error}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
                     )}
                   </li>
                 ))}

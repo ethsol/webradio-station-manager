@@ -29,19 +29,49 @@ import type {
 export class ApiError extends Error {
   status: number;
   issues?: ValidationIssue[];
+  upstream?: boolean;
+  upstreamStatus?: number;
+  upstreamHost?: string;
+  upstreamUrl?: string;
 
-  constructor(message: string, status: number, issues?: ValidationIssue[]) {
+  constructor(
+    message: string,
+    status: number,
+    issues?: ValidationIssue[],
+    upstreamInfo?: {
+      upstream?: boolean;
+      upstreamStatus?: number;
+      upstreamHost?: string;
+      upstreamUrl?: string;
+    }
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.issues = issues;
+    this.upstream = upstreamInfo?.upstream;
+    this.upstreamStatus = upstreamInfo?.upstreamStatus;
+    this.upstreamHost = upstreamInfo?.upstreamHost;
+    this.upstreamUrl = upstreamInfo?.upstreamUrl;
   }
 }
 
 async function parseErrorResponse(res: Response): Promise<ApiError> {
   try {
-    const body = (await res.json()) as { error?: string; issues?: ValidationIssue[] };
-    return new ApiError(body.error || `HTTP ${res.status}`, res.status, body.issues);
+    const body = (await res.json()) as {
+      error?: string;
+      issues?: ValidationIssue[];
+      upstream?: boolean;
+      upstreamStatus?: number;
+      upstreamHost?: string;
+      upstreamUrl?: string;
+    };
+    return new ApiError(body.error || `HTTP ${res.status}`, res.status, body.issues, {
+      upstream: body.upstream,
+      upstreamStatus: body.upstreamStatus,
+      upstreamHost: body.upstreamHost,
+      upstreamUrl: body.upstreamUrl,
+    });
   } catch {
     return new ApiError(`HTTP ${res.status}`, res.status);
   }
@@ -118,23 +148,25 @@ export function testRadioConnection(radioIp: string): Promise<RadioStatus> {
 }
 
 export function startRadioRead(
-  radioIp?: string
+  radioIp?: string,
+  force = false
 ): Promise<SyncJobSnapshot | { mode: 'local' | 'mock'; stations: Station[]; count: number }> {
   return fetchJson('/api/radio/read', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ radioIp: radioIp ?? '' }),
+    body: JSON.stringify({ radioIp: radioIp ?? '', force }),
   });
 }
 
 export function startRadioWrite(
   stations: Station[],
-  radioIp?: string
+  radioIp?: string,
+  force = false
 ): Promise<SyncJobSnapshot | { mode: 'local' | 'mock'; stations: Station[]; count: number }> {
   return fetchJson('/api/radio/write', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ stations, radioIp: radioIp ?? '' }),
+    body: JSON.stringify({ stations, radioIp: radioIp ?? '', force }),
   });
 }
 
@@ -313,31 +345,9 @@ export function fetchLogoCandidates(
 }
 
 export async function prepareLogoFileForUpload(file: File): Promise<File> {
-  const isWebP =
-    file.type === 'image/webp' || file.name.toLowerCase().endsWith('.webp');
-  if (!isWebP) {
-    return file;
-  }
-  // Convert WebP to PNG in the browser so pure-stdlib Go backend can run full quantization pipeline.
-  const bitmap = await createImageBitmap(file);
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas is unavailable for WebP conversion.');
-    ctx.drawImage(bitmap, 0, 0);
-    const pngBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('WebP to PNG conversion failed.'))),
-        'image/png'
-      );
-    });
-    const baseName = file.name.replace(/\.webp$/i, '') || 'logo';
-    return new File([pngBlob], `${baseName}.png`, { type: 'image/png' });
-  } finally {
-    bitmap.close();
-  }
+  // The Go backend now decodes WebP directly via golang.org/x/image/webp, so local uploads
+  // and URL imports share the exact same decode and quantization pipeline.
+  return file;
 }
 
 export async function uploadStationLogo(

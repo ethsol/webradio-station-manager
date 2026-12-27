@@ -192,7 +192,7 @@ func (m *Manager) SaveStationLogo(ctx context.Context, stationName string, raw [
 		return UploadResult{}, err
 	}
 
-	updated := UpsertMapEntry(entries, cleanName, filename)
+	updated := UpsertMapEntryWithSource(entries, cleanName, filename, sourceURL)
 	if err := m.radio.WriteLogo(ctx, MapFilename, FormatMap(updated)); err != nil {
 		return UploadResult{}, err
 	}
@@ -735,19 +735,48 @@ func (m *Manager) applyTargetCandidates(
 			if key != "" {
 				triedURLs[key] = true
 			}
-			raw, _, err := m.downloader.FetchImage(ctx, cand.URL)
+			dlRes, err := m.downloader.FetchImageDetailed(ctx, cand.URL, "")
 			if err != nil {
 				if claimedKey != "" {
 					releaseClaim(claimedKey, cleanName)
 				}
+				attempt := CandidateAttempt{
+					URL:    cand.URL,
+					Source: cand.Source,
+					Label:  cand.Label,
+					Stage:  "download",
+					Error:  err.Error(),
+				}
+				var dlErr *DownloadError
+				if errors.As(err, &dlErr) {
+					attempt.FinalHost = dlErr.FinalHost
+					attempt.FinalURL = dlErr.FinalURL
+					attempt.StatusCode = dlErr.StatusCode
+				} else if u, parseErr := ValidateHTTPURL(cand.URL); parseErr == nil {
+					attempt.FinalHost = u.Host
+				}
+				res.Attempts = append(res.Attempts, attempt)
 				lastErr = err
 				continue
 			}
-			saved, err := m.SaveStationLogo(ctx, cleanName, raw, opts, cand.Source, cand.URL)
+			saved, err := m.SaveStationLogo(ctx, cleanName, dlRes.Data, opts, cand.Source, cand.URL)
 			if err != nil {
 				if claimedKey != "" {
 					releaseClaim(claimedKey, cleanName)
 				}
+				stage := "save"
+				if errors.Is(err, ErrUnsupportedFormat) || errors.Is(err, ErrImageTooLarge) {
+					stage = "decode"
+				}
+				res.Attempts = append(res.Attempts, CandidateAttempt{
+					URL:       cand.URL,
+					Source:    cand.Source,
+					Label:     cand.Label,
+					FinalHost: dlRes.FinalHost,
+					FinalURL:  dlRes.FinalURL,
+					Stage:     stage,
+					Error:     err.Error(),
+				})
 				lastErr = err
 				continue
 			}

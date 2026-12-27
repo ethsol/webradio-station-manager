@@ -205,6 +205,7 @@ export const LOGO_COLOR_LABELS: Record<Language, Record<LogoColorMode, string>> 
 export const LOGO_SOURCE_LABELS: Record<Language, Record<LogoSourceKind, string>> = {
   hu: {
     radio_browser: 'Radio Browser',
+    tunein: 'TuneIn',
     myonlineradio: 'MyOnlineRadio',
     image_search: 'Képkereső',
     html_meta: 'Weboldal',
@@ -214,6 +215,7 @@ export const LOGO_SOURCE_LABELS: Record<Language, Record<LogoSourceKind, string>
   },
   en: {
     radio_browser: 'Radio Browser',
+    tunein: 'TuneIn',
     myonlineradio: 'MyOnlineRadio',
     image_search: 'Image search',
     html_meta: 'Website',

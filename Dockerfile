@@ -14,7 +14,7 @@ FROM golang:1.24-alpine AS go-builder
 WORKDIR /src
 
 ARG VERSION=1.0.0-dev
-COPY go.mod ./
+COPY go.mod go.sum* ./
 RUN go mod download
 
 COPY cmd ./cmd

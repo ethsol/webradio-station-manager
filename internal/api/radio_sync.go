@@ -606,6 +606,7 @@ func (s *Server) handleRadioReadSync(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		RadioIP string `json:"radioIp"`
+		Force   bool   `json:"force"`
 	}
 	if r.ContentLength > 0 {
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -660,8 +661,9 @@ func (s *Server) handleRadioReadSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	forceRead := req.Force
 	snap, err := s.sync.startJob("read", espClient.BaseURL(), func(ctx context.Context, emit func(radio.SyncProgress)) (radio.SyncResult, error) {
-		return espClient.PullToStaging(ctx, s.staging, emit)
+		return espClient.PullToStagingWithOptions(ctx, s.staging, radio.PullOptions{Force: forceRead}, emit)
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())
@@ -677,6 +679,7 @@ func (s *Server) handleRadioWriteSync(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RadioIP  string          `json:"radioIp"`
 		Stations []radio.Station `json:"stations"`
+		Force    bool            `json:"force"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -754,8 +757,9 @@ func (s *Server) handleRadioWriteSync(w http.ResponseWriter, r *http.Request) {
 	stationsCopy := make([]radio.Station, len(req.Stations))
 	copy(stationsCopy, req.Stations)
 
+	forceWrite := req.Force
 	snap, err := s.sync.startJob("write", espClient.BaseURL(), func(ctx context.Context, emit func(radio.SyncProgress)) (radio.SyncResult, error) {
-		return espClient.PushFromStaging(ctx, stationsCopy, s.staging, emit)
+		return espClient.PushFromStagingWithOptions(ctx, stationsCopy, s.staging, radio.PushOptions{Force: forceWrite}, emit)
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())

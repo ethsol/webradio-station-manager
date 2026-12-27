@@ -58,12 +58,13 @@ func NormalizeRadioMode(raw string) (string, error) {
 // plus the optional firmware 6th column LearnedGainTenthsDB (-150..60, i.e. -15.0..+6.0 dB)
 // preserved as a passthrough field when present.
 type Station struct {
-	Name                string `json:"name"`
-	URL                 string `json:"url"`
-	Favorite            bool   `json:"favorite"`
-	Genre               string `json:"genre"`
-	MetaSource          string `json:"metaSource"`
-	LearnedGainTenthsDB *int16 `json:"learnedGainTenthsDb,omitempty"`
+	Name                string   `json:"name"`
+	URL                 string   `json:"url"`
+	Favorite            bool     `json:"favorite"`
+	Genre               string   `json:"genre"`
+	MetaSource          string   `json:"metaSource"`
+	LearnedGainTenthsDB *int16   `json:"learnedGainTenthsDb,omitempty"`
+	ExtraFields         []string `json:"extraFields,omitempty"`
 }
 
 // LogoInfo describes a station logo stored on the radio (or mock storage).

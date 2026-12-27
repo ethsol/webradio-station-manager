@@ -99,6 +99,7 @@ export interface Station {
   genre: string;
   metaSource: string;
   learnedGainTenthsDb?: number;
+  extraFields?: string[];
 }
 
 export interface StationsResponse {
@@ -406,7 +407,9 @@ export interface LogoOptionsResponse {
 
 export interface LogoMapEntry {
   stationName: string;
+  sourceUrl?: string;
   filename: string;
+  remoteOnly?: boolean;
 }
 
 export interface LogoFileInfo {
@@ -423,12 +426,24 @@ export interface LogoMapResponse {
 
 export type LogoSourceKind =
   | 'radio_browser'
+  | 'tunein'
   | 'myonlineradio'
   | 'image_search'
   | 'html_meta'
   | 'origin_icon'
   | 'manual_url'
   | 'upload';
+
+export interface LogoCandidateAttempt {
+  url: string;
+  source: LogoSourceKind;
+  label: string;
+  finalHost?: string;
+  finalUrl?: string;
+  statusCode?: number;
+  stage: string;
+  error: string;
+}
 
 export interface LogoCandidate {
   url: string;
@@ -492,6 +507,7 @@ export interface LogoStationResult {
   height?: number;
   colorMode?: LogoColorMode;
   candidates?: LogoCandidate[];
+  attempts?: LogoCandidateAttempt[];
   message?: string;
   messageCode?: string;
   messageParams?: Record<string, string>;

@@ -1,6 +1,7 @@
 package playlist
 
 import (
+	"encoding/csv"
 	"fmt"
 	"math"
 	"net/url"
@@ -37,6 +38,8 @@ const (
 	MaxLearnedGainTenthsDB = 60
 	// MaxGainFieldBytes matches firmware gain column buffer length limit (< 16).
 	MaxGainFieldBytes = 15
+	// MaxExtraFields matches FusionBeat Station Manager's limit of preserved extension columns.
+	MaxExtraFields = 10
 )
 
 // EqualizerGenres lists the stable English EQ genre codes accepted by FusionBeat.
@@ -200,6 +203,9 @@ func Parse(raw string) (ParseResult, error) {
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 	lines := strings.Split(normalized, "\n")
 
+	delim := detectDelimiter(lines)
+	isDeclaredSchema := result.HasV3Header || hasDeclaredSchema(lines)
+
 	for idx, rawLine := range lines {
 		lineNum := idx + 1
 		line := strings.TrimPrefix(rawLine, "\xef\xbb\xbf")
@@ -240,7 +246,7 @@ func Parse(raw string) (ParseResult, error) {
 		}
 
 		rowIndex := len(result.Stations)
-		cols := strings.Split(line, "\t")
+		cols := splitPlaylistRow(line, delim)
 		if len(cols) < 2 {
 			result.Issues = append(result.Issues, ValidationIssue{
 				Row:      rowIndex,
@@ -248,13 +254,21 @@ func Parse(raw string) (ParseResult, error) {
 				Field:    "row",
 				Severity: SeverityError,
 				Code:     "too_few_columns",
-				Message:  fmt.Sprintf("Line %d: at least 2 tab-separated columns are required (Name, URL).", lineNum),
+				Message:  fmt.Sprintf("Line %d: at least 2 columns are required (Name, URL).", lineNum),
 			})
 			result.Stations = append(result.Stations, radio.Station{Name: cols[0]})
 			continue
 		}
 
-		// Control character check across the row fields (already split on \t).
+		// Skip optional CSV/TSV header row when no stations have been parsed yet.
+		if len(result.Stations) == 0 && !looksLikeStreamURL(cols[1]) {
+			firstLower := strings.ToLower(strings.TrimSpace(cols[0]))
+			if firstLower == "name" || firstLower == "station" || firstLower == "station name" {
+				continue
+			}
+		}
+
+		// Control character check across the row fields (already split).
 		for _, c := range cols {
 			if hasControlChars(c) {
 				result.Issues = append(result.Issues, ValidationIssue{
@@ -273,12 +287,17 @@ func Parse(raw string) (ParseResult, error) {
 			Name: cols[0],
 			URL:  cols[1],
 		}
+		if delim != '\t' {
+			station.Name = strings.TrimSpace(station.Name)
+			station.URL = strings.TrimSpace(station.URL)
+		}
 
 		result.Issues = append(result.Issues, validateName(rowIndex, lineNum, station.Name)...)
 		result.Issues = append(result.Issues, validateURL(rowIndex, lineNum, "url", station.URL, true)...)
 
+		hasSchema := result.SchemaHeader != ""
 		if len(cols) >= 3 {
-			favRaw := cols[2]
+			favRaw := strings.TrimSpace(cols[2])
 			switch favRaw {
 			case "1":
 				station.Favorite = true
@@ -296,14 +315,27 @@ func Parse(raw string) (ParseResult, error) {
 					})
 				}
 			default:
-				result.Issues = append(result.Issues, ValidationIssue{
-					Row:      rowIndex,
-					Line:     lineNum,
-					Field:    "favorite",
-					Severity: SeverityError,
-					Code:     "invalid_favorite",
-					Message:  fmt.Sprintf("Line %d: invalid Favorite value (%q); only '0' or '1' is allowed.", lineNum, favRaw),
-				})
+				if hasSchema || isDeclaredSchema {
+					result.Issues = append(result.Issues, ValidationIssue{
+						Row:      rowIndex,
+						Line:     lineNum,
+						Field:    "favorite",
+						Severity: SeverityError,
+						Code:     "invalid_favorite",
+						Message:  fmt.Sprintf("Line %d: invalid Favorite value (%q); only '0' or '1' is allowed.", lineNum, favRaw),
+					})
+				} else {
+					// Headerless foreign CSV/TSV: match Python's tolerant behavior with a warning.
+					station.Favorite = false
+					result.Issues = append(result.Issues, ValidationIssue{
+						Row:      rowIndex,
+						Line:     lineNum,
+						Field:    "favorite",
+						Severity: SeverityWarning,
+						Code:     "headerless_favorite_ignored",
+						Message:  fmt.Sprintf("Line %d: headerless column 3 (%q) treated as non-favorite ('0').", lineNum, favRaw),
+					})
+				}
 			}
 		} else if result.HasV3Header {
 			result.Issues = append(result.Issues, ValidationIssue{
@@ -318,6 +350,9 @@ func Parse(raw string) (ParseResult, error) {
 
 		if len(cols) >= 4 {
 			genreRaw := cols[3]
+			if delim != '\t' {
+				genreRaw = strings.TrimSpace(genreRaw)
+			}
 			genreIssues := validateGenre(rowIndex, lineNum, genreRaw)
 			if len(genreIssues) == 0 {
 				canonical, _ := CanonicalGenre(genreRaw)
@@ -329,7 +364,11 @@ func Parse(raw string) (ParseResult, error) {
 		}
 
 		if len(cols) >= 5 {
-			station.MetaSource = cols[4]
+			metaRaw := cols[4]
+			if delim != '\t' {
+				metaRaw = strings.TrimSpace(metaRaw)
+			}
+			station.MetaSource = metaRaw
 			result.Issues = append(result.Issues, validateMetaSource(rowIndex, lineNum, station.MetaSource)...)
 		}
 
@@ -337,6 +376,9 @@ func Parse(raw string) (ParseResult, error) {
 		if len(cols) >= 6 && result.HasV3Header {
 			extraStart = 6
 			gainRaw := cols[5]
+			if delim != '\t' {
+				gainRaw = strings.TrimSpace(gainRaw)
+			}
 			if gainRaw != "" {
 				tenths, gainIssue := parseLearnedGain(rowIndex, lineNum, gainRaw)
 				if gainIssue != nil {
@@ -348,22 +390,31 @@ func Parse(raw string) (ParseResult, error) {
 		}
 
 		if len(cols) > extraStart {
-			hasExtraData := false
-			for _, extra := range cols[extraStart:] {
-				if extra != "" {
-					hasExtraData = true
-					break
-				}
-			}
-			if hasExtraData {
+			extras := cols[extraStart:]
+			if len(extras) > MaxExtraFields {
 				result.Issues = append(result.Issues, ValidationIssue{
 					Row:      rowIndex,
 					Line:     lineNum,
 					Field:    "row",
 					Severity: SeverityWarning,
 					Code:     "extra_columns_ignored",
-					Message:  fmt.Sprintf("Line %d: %d extra column(s) beyond column %d ignored.", lineNum, len(cols)-extraStart, extraStart),
+					Message:  fmt.Sprintf("Line %d: %d extra column(s) beyond the %d preserved extension fields ignored.", lineNum, len(extras)-MaxExtraFields, MaxExtraFields),
 				})
+				extras = extras[:MaxExtraFields]
+			}
+			hasNonEmpty := false
+			copied := make([]string, len(extras))
+			for i, val := range extras {
+				if delim != '\t' {
+					val = strings.TrimSpace(val)
+				}
+				copied[i] = val
+				if val != "" {
+					hasNonEmpty = true
+				}
+			}
+			if hasNonEmpty {
+				station.ExtraFields = copied
 			}
 		}
 
@@ -415,14 +466,89 @@ func Serialize(stations []radio.Station) (string, error) {
 		b.WriteString(genre)
 		b.WriteByte('\t')
 		b.WriteString(st.MetaSource)
-		if st.LearnedGainTenthsDB != nil {
+		if st.LearnedGainTenthsDB != nil || len(st.ExtraFields) > 0 {
 			b.WriteByte('\t')
-			b.WriteString(fmt.Sprintf("%+.1f", float64(*st.LearnedGainTenthsDB)/10.0))
+			if st.LearnedGainTenthsDB != nil {
+				b.WriteString(fmt.Sprintf("%+.1f", float64(*st.LearnedGainTenthsDB)/10.0))
+			}
+			for i, val := range st.ExtraFields {
+				if i >= MaxExtraFields {
+					break
+				}
+				b.WriteByte('\t')
+				clean := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(val, "\t", " "), "\r", " "), "\n", " ")
+				b.WriteString(clean)
+			}
 		}
 		b.WriteByte('\n')
 	}
 
 	return b.String(), nil
+}
+
+func hasDeclaredSchema(lines []string) bool {
+	for _, raw := range lines {
+		line := strings.TrimSpace(strings.TrimPrefix(raw, "\xef\xbb\xbf"))
+		if line == SchemaHeaderV3 || line == SchemaHeaderV2 {
+			return true
+		}
+	}
+	return false
+}
+
+func detectDelimiter(lines []string) rune {
+	declared := hasDeclaredSchema(lines)
+	sampleCount := 0
+	counts := map[rune]int{'\t': 0, ';': 0, ',': 0}
+	for _, raw := range lines {
+		line := strings.TrimPrefix(raw, "\xef\xbb\xbf")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if declared && strings.ContainsRune(line, '\t') {
+			return '\t'
+		}
+		counts['\t'] += strings.Count(line, "\t")
+		counts[';'] += strings.Count(line, ";")
+		counts[','] += strings.Count(line, ",")
+		sampleCount++
+		if sampleCount >= 20 {
+			break
+		}
+	}
+	if declared && counts['\t'] > 0 {
+		return '\t'
+	}
+	best := '\t'
+	bestCount := counts['\t']
+	for _, cand := range []rune{';', ','} {
+		if counts[cand] > bestCount {
+			best = cand
+			bestCount = counts[cand]
+		}
+	}
+	return best
+}
+
+func splitPlaylistRow(line string, delim rune) []string {
+	if delim == '\t' {
+		return strings.Split(line, "\t")
+	}
+	r := csv.NewReader(strings.NewReader(line))
+	r.Comma = delim
+	r.FieldsPerRecord = -1
+	r.LazyQuotes = true
+	cols, err := r.Read()
+	if err != nil {
+		return strings.Split(line, string(delim))
+	}
+	return cols
+}
+
+func looksLikeStreamURL(val string) bool {
+	lower := strings.ToLower(strings.TrimSpace(val))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 // Merge combines existing and incoming stations using normalized stream URLs

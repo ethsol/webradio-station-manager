@@ -1,3 +1,5 @@
 module webradio-station-manager
 
-go 1.22
+go 1.23.0
+
+require golang.org/x/image v0.25.0

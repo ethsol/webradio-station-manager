@@ -27,15 +27,17 @@ type rbLogoStation struct {
 // Finder discovers candidate logo image URLs for a station in strict station-specific priority:
 //  1. Radio Browser API (stream URL match first; if its favicon is empty/unusable, continues to
 //     name and cleaned-name matches to collect non-empty favicons).
-//  2. MyOnlineRadio station-specific logo (always queried when a numeric MetaSource ID is given,
+//  2. TuneIn OPML Search API (parallel discovery using station-name matching and CDN fallbacks).
+//  3. MyOnlineRadio station-specific logo (always queried when a numeric MetaSource ID is given,
 //     and whenever Radio Browser did not yield an exact favicon match).
-//  3. Public image search fallback (Wikimedia Commons / MediaWiki API) when neither Radio Browser
-//     nor MyOnlineRadio returned a logo candidate.
-//  4. Homepage and stream-host HTML scraping (apple-touch-icon, og:image, twitter:image, icon)
+//  4. Public image search fallback (Wikimedia Commons / MediaWiki API) when neither Radio Browser,
+//     TuneIn, nor MyOnlineRadio returned a logo candidate.
+//  5. Homepage and stream-host HTML scraping (apple-touch-icon, og:image, twitter:image, icon)
 //     with lower scores, marking root/aggregator portal images as Generic fallbacks.
-//  5. Blind origin icon paths (/apple-touch-icon.png, /favicon.png, /favicon.ico) as lowest fallback.
+//  6. Blind origin icon paths (/apple-touch-icon.png, /favicon.png, /favicon.ico) as lowest fallback.
 type Finder struct {
 	radioBrowserURL    string
+	tuneInSearchURL    string
 	myOnlineRadio      *meta.MyOnlineRadioClient
 	imageSearchURL     string
 	imageSearchTimeout time.Duration
@@ -50,6 +52,7 @@ func NewFinder(cfg Config, downloader *Downloader) *Finder {
 	}
 	return &Finder{
 		radioBrowserURL:    strings.TrimRight(c.RadioBrowserURL, "/"),
+		tuneInSearchURL:    strings.TrimSpace(c.TuneInSearchURL),
 		myOnlineRadio:      c.MyOnlineRadio,
 		imageSearchURL:     strings.TrimSpace(c.ImageSearchURL),
 		imageSearchTimeout: c.ImageSearchTimeout,
@@ -104,12 +107,13 @@ func (f *Finder) FindCandidatesWithMeta(ctx context.Context, stationName, stream
 		metaID = trimmed
 	}
 
-	// 1 & 2. Run Radio Browser first (and MyOnlineRadio in parallel when a numeric MetaSource ID
-	// is explicitly configured). Bounded sub-timeouts ensure slow external hosts cannot stall
+	// 1 & 2. Run Radio Browser, TuneIn, and (when a numeric MetaSource ID is explicitly configured)
+	// MyOnlineRadio in parallel. Bounded sub-timeouts ensure slow external hosts cannot stall
 	// candidate discovery past the 15s HTTP handler timeout.
 	var (
 		rbCands     []Candidate
 		rbHomepages []string
+		tiCands     []Candidate
 		morCands    []Candidate
 		wg          sync.WaitGroup
 	)
@@ -120,6 +124,15 @@ func (f *Finder) FindCandidatesWithMeta(ctx context.Context, stationName, stream
 		defer cancel()
 		rbCands, rbHomepages = f.searchRadioBrowser(rbCtx, stationName, streamURL)
 	}()
+	if f.tuneInSearchURL != "" && strings.TrimSpace(stationName) != "" && ctx.Err() == nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tiCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			tiCands = f.searchTuneIn(tiCtx, stationName)
+		}()
+	}
 	if metaID != "" && f.myOnlineRadio != nil && ctx.Err() == nil {
 		wg.Add(1)
 		go func() {
@@ -141,6 +154,9 @@ func (f *Finder) FindCandidatesWithMeta(ctx context.Context, stationName, stream
 	for _, hp := range rbHomepages {
 		addHomepage(hp)
 	}
+	for _, c := range tiCands {
+		addCandidate(c)
+	}
 
 	if metaID == "" && !hasExactRB && f.myOnlineRadio != nil && ctx.Err() == nil {
 		morCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -153,8 +169,8 @@ func (f *Finder) FindCandidatesWithMeta(ctx context.Context, stationName, stream
 		}
 	}
 
-	// 3. Public image search fallback when neither Radio Browser nor MyOnlineRadio returned a logo.
-	if len(rbCands) == 0 && len(morCands) == 0 && f.imageSearchURL != "" && ctx.Err() == nil {
+	// 3. Public image search fallback when neither Radio Browser, TuneIn, nor MyOnlineRadio returned a logo.
+	if len(rbCands) == 0 && len(tiCands) == 0 && len(morCands) == 0 && f.imageSearchURL != "" && ctx.Err() == nil {
 		for _, c := range f.searchImageFallback(ctx, stationName) {
 			addCandidate(c)
 		}
@@ -1094,6 +1110,186 @@ func stripParentheticalSuffix(s string) string {
 
 func normalizeStreamURLMatch(raw string) string {
 	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
+}
+
+var (
+	tuneInTestPrefixRe    = regexp.MustCompile(`(?i)^teszt\s+`)
+	tuneInCodecParenRe    = regexp.MustCompile(`(?i)\s*\([^)]*(?:hi[ -]?fi|vor|flac|opus|aac|mp3|\d+\s*k(?:bps)?)[^)]*\)\s*`)
+	tuneInRadioParadiseRe = regexp.MustCompile(`(?i)^radioparadise\b`)
+	tuneInTrailingFMRe    = regexp.MustCompile(`(?i)([A-Za-z])fm$`)
+)
+
+func buildTuneInQuery(name string) string {
+	q := NormalizeStationKey(name)
+	q = tuneInTestPrefixRe.ReplaceAllString(q, "")
+	q = tuneInCodecParenRe.ReplaceAllString(q, " ")
+	q = strings.Join(strings.Fields(q), " ")
+	q = tuneInRadioParadiseRe.ReplaceAllString(q, "Radio Paradise")
+	q = tuneInTrailingFMRe.ReplaceAllString(q, "$1 FM")
+	return strings.TrimSpace(q)
+}
+
+type tuneInItem struct {
+	Type     string       `json:"type"`
+	GuideID  string       `json:"guide_id"`
+	Text     string       `json:"text"`
+	Subtext  string       `json:"subtext"`
+	Image    string       `json:"image"`
+	Children []tuneInItem `json:"children"`
+}
+
+func flattenTuneInItems(items []tuneInItem, out *[]tuneInItem) {
+	for _, it := range items {
+		*out = append(*out, it)
+		if len(it.Children) > 0 {
+			flattenTuneInItems(it.Children, out)
+		}
+	}
+}
+
+func tuneInMatchScore(query, candidateName string) float64 {
+	q := foldMatchName(query)
+	c := foldMatchName(candidateName)
+	if q == "" || c == "" {
+		return 0
+	}
+	if q == c {
+		return 1.0
+	}
+	qToks := strings.Fields(q)
+	cToks := strings.Fields(c)
+	if len(qToks) == 0 || len(cToks) == 0 {
+		return 0
+	}
+	qSet := make(map[string]bool, len(qToks))
+	for _, t := range qToks {
+		qSet[t] = true
+	}
+	cSet := make(map[string]bool, len(cToks))
+	for _, t := range cToks {
+		cSet[t] = true
+	}
+	shared := 0
+	for t := range qSet {
+		if cSet[t] {
+			shared++
+		}
+	}
+	recall := float64(shared) / float64(len(qSet))
+	precision := float64(shared) / float64(len(cSet))
+	ratio := stringSimilarity(q, c)
+	return 0.5*ratio + 0.3*recall + 0.2*precision
+}
+
+func stringSimilarity(a, b string) float64 {
+	ra, rb := []rune(a), []rune(b)
+	la, lb := len(ra), len(rb)
+	if la == 0 && lb == 0 {
+		return 1
+	}
+	if la == 0 || lb == 0 {
+		return 0
+	}
+	prev := make([]int, lb+1)
+	curr := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		curr[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			del := prev[j] + 1
+			ins := curr[j-1] + 1
+			sub := prev[j-1] + cost
+			m := del
+			if ins < m {
+				m = ins
+			}
+			if sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	dist := prev[lb]
+	maxLen := la
+	if lb > maxLen {
+		maxLen = lb
+	}
+	return 1.0 - float64(dist)/float64(maxLen)
+}
+
+func (f *Finder) searchTuneIn(ctx context.Context, stationName string) []Candidate {
+	q := buildTuneInQuery(stationName)
+	if q == "" || f.tuneInSearchURL == "" {
+		return nil
+	}
+	sep := "?"
+	if strings.Contains(f.tuneInSearchURL, "?") {
+		sep = "&"
+	}
+	endpoint := fmt.Sprintf("%s%squery=%s&render=json", f.tuneInSearchURL, sep, url.QueryEscape(q))
+	body, err := f.downloader.FetchJSON(ctx, endpoint, 1<<20)
+	if err != nil {
+		return nil
+	}
+	var payload struct {
+		Body []tuneInItem `json:"body"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil
+	}
+	var flat []tuneInItem
+	flattenTuneInItems(payload.Body, &flat)
+
+	out := make([]Candidate, 0, 8)
+	for _, it := range flat {
+		gid := strings.TrimSpace(it.GuideID)
+		if !strings.EqualFold(it.Type, "audio") || !strings.HasPrefix(strings.ToLower(gid), "s") {
+			continue
+		}
+		img := NormalizeTuneInImageURL(it.Image)
+		if img == "" || !isUsableCandidateURL(img) {
+			continue
+		}
+		name := strings.TrimSpace(it.Text)
+		if name == "" {
+			continue
+		}
+		sim := tuneInMatchScore(q, name)
+		if sim < 0.45 {
+			continue
+		}
+		exact := sim >= 0.92
+		score := int(sim*95 + 0.5)
+		label := fmt.Sprintf("TuneIn (%d%%)", int(sim*100+0.5))
+		if sim >= 0.99 {
+			score = 96
+			label = "TuneIn (exact)"
+		} else if exact {
+			label = fmt.Sprintf("TuneIn (exact %d%%)", int(sim*100+0.5))
+		}
+		out = append(out, Candidate{
+			URL:        img,
+			Source:     SourceTuneIn,
+			Label:      label,
+			Score:      score,
+			MatchExact: exact,
+			Generic:    sim < 0.70,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Score > out[j].Score
+	})
+	if len(out) > 6 {
+		out = out[:6]
+	}
+	return out
 }
 
 func sameStreamURL(a, b string) bool {

@@ -418,6 +418,20 @@ func (s *Server) writeLogoError(w http.ResponseWriter, action string, err error)
 		writeJSONError(w, http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, logo.ErrDownloadFailed):
 		s.logger.Warn("logo download failed", "action", action, "error", err)
+		var dlErr *logo.DownloadError
+		if errors.As(err, &dlErr) {
+			payload := map[string]any{
+				"error":        dlErr.Error(),
+				"upstream":     true,
+				"upstreamHost": dlErr.FinalHost,
+				"upstreamUrl":  dlErr.FinalURL,
+			}
+			if dlErr.StatusCode > 0 {
+				payload["upstreamStatus"] = dlErr.StatusCode
+			}
+			writeJSON(w, http.StatusBadGateway, payload)
+			return
+		}
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 	default:
 		s.logger.Error("logo handler error", "action", action, "error", err)

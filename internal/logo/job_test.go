@@ -476,3 +476,94 @@ func TestManagerBatchContinuesPastFailedTopCandidate(t *testing.T) {
 		t.Errorf("Weak Rádió expected suggested with fallback URL (not failed URL), got %+v", snap.Results[2])
 	}
 }
+
+func TestJobRecordsPerCandidateAttemptsAndPreservesPreviousLogo(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/json/stations/byurl":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]rbLogoStation{
+				{Name: "Test FM", URL: srv.URL + "/stream.mp3", Favicon: srv.URL + "/redirect-403.png"},
+			})
+		case "/json/stations/search":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]rbLogoStation{
+				{Name: "Test FM", URL: srv.URL + "/stream.mp3", Favicon: srv.URL + "/logo.webp"},
+			})
+		case "/redirect-403.png":
+			http.Redirect(w, r, srv.URL+"/blocked/final.png", http.StatusFound)
+		case "/blocked/final.png":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/logo.webp":
+			w.Header().Set("Content-Type", "image/webp")
+			_, _ = w.Write(append([]byte("RIFF\x20\x00\x00\x00WEBP"), make([]byte, 24)...))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := radio.NewMockRadioClient(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMockRadioClient: %v", err)
+	}
+	mgr := NewManager(client, Config{
+		RadioBrowserURL: srv.URL,
+		TuneInSearchURL: "",
+		ImageSearchURL:  "",
+		DownloadTimeout: 2 * time.Second,
+		Workers:         1,
+	})
+
+	// Seed a valid previous logo for Test FM that MUST be preserved when candidates fail.
+	origPNG := encodeTestPNG(t, makeTestRGBA(64, 64, false))
+	saved, err := mgr.SaveStationLogo(context.Background(), "Test FM", origPNG, DefaultOptions(), SourceManualURL, "https://orig.example/logo.png")
+	if err != nil {
+		t.Fatalf("SaveStationLogo seed: %v", err)
+	}
+
+	snap, err := mgr.StartJob(StartJobRequest{
+		Scope: "selected",
+		Stations: []StationTarget{
+			{RowID: "t1", Index: 0, Name: "Test FM", URL: srv.URL + "/stream.mp3"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartJob: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, _ := mgr.Snapshot(snap.ID)
+		if cur.Phase == PhaseCompleted {
+			snap = cur
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	res := snap.Results[0]
+	if len(res.Attempts) == 0 {
+		t.Fatalf("expected per-candidate Attempts recorded, got %+v", res)
+	}
+	found403 := false
+	for _, a := range res.Attempts {
+		if a.StatusCode == http.StatusForbidden && a.Stage == "download" && a.FinalHost != "" && strings.Contains(a.FinalURL, "/blocked/final.png") {
+			found403 = true
+		}
+	}
+	if !found403 {
+		t.Errorf("expected 403 download attempt with finalHost/finalURL, got %+v", res.Attempts)
+	}
+
+	// Verify previous valid logo and its 3-column source URL are completely intact.
+	entries, err := mgr.ReadMap(context.Background())
+	if err != nil {
+		t.Fatalf("ReadMap: %v", err)
+	}
+	if fn, ok := LookupFilename(entries, "Test FM"); !ok || fn != saved.Filename {
+		t.Fatalf("previous valid logo was lost! ok=%v fn=%q want=%q", ok, fn, saved.Filename)
+	}
+	if entries[0].SourceURL != "https://orig.example/logo.png" {
+		t.Errorf("previous source URL lost! got %+v", entries[0])
+	}
+}

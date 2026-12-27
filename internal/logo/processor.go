@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	_ "golang.org/x/image/webp"
 )
 
 // DetectImageFormat inspects magic bytes and returns a normalized format name:
@@ -44,7 +46,7 @@ func DetectImageFormat(data []byte) string {
 	return ""
 }
 
-// Process converts raw image bytes (PNG, JPEG, GIF, ICO) into a firmware-compatible PNG
+// Process converts raw image bytes (PNG, JPEG, WebP, GIF, ICO) into a firmware-compatible PNG
 // honoring opts and enforcing the 256 KiB LittleFS file size ceiling.
 func Process(raw []byte, opts Options) (ProcessResult, error) {
 	opts = opts.Normalize()
@@ -194,8 +196,6 @@ func validateNonBlankImage(img *image.NRGBA) error {
 func decodeImage(raw []byte) (image.Image, string, error) {
 	format := DetectImageFormat(raw)
 	switch format {
-	case "webp":
-		return nil, format, fmt.Errorf("%w: WebP format is not decoded directly by the Go backend (local uploads are automatically converted to PNG by the browser)", ErrUnsupportedFormat)
 	case "svg":
 		return nil, format, fmt.Errorf("%w: SVG vector images are not supported", ErrUnsupportedFormat)
 	case "ico":
@@ -204,7 +204,7 @@ func decodeImage(raw []byte) (image.Image, string, error) {
 			return nil, format, fmt.Errorf("%w: invalid ICO file: %v", ErrUnsupportedFormat, err)
 		}
 		return img, format, nil
-	case "png", "jpeg", "gif":
+	case "png", "jpeg", "gif", "webp":
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 		if err != nil {
 			return nil, format, fmt.Errorf("%w: failed to read image header: %v", ErrUnsupportedFormat, err)
@@ -221,7 +221,7 @@ func decodeImage(raw []byte) (image.Image, string, error) {
 		}
 		return img, format, nil
 	default:
-		return nil, "", fmt.Errorf("%w: only PNG, JPEG, GIF, and ICO images are supported", ErrUnsupportedFormat)
+		return nil, "", fmt.Errorf("%w: only PNG, JPEG, WebP, GIF, and ICO images are supported", ErrUnsupportedFormat)
 	}
 }
 

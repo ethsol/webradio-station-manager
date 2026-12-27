@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  ApiError,
   deleteStationLogo,
   fetchLogoCandidates,
   importStationLogoFromUrl,
@@ -102,15 +103,25 @@ export function StationLogoModal({
       );
       onClose();
     } catch (err) {
-      setError(
-        formatErrorWithLabel(
-          lang,
-          'Letöltési hiba',
-          'Download error',
-          err,
-          'URL download failed.'
-        )
-      );
+      if (err instanceof ApiError && err.upstream && err.upstreamStatus) {
+        const hostLabel = err.upstreamHost || 'remote host';
+        setError(
+          tr(
+            `Külső képszerver hiba (${hostLabel} · HTTP ${err.upstreamStatus} — nem a rádió utasította el): ${err.message}`,
+            `Remote image host error (${hostLabel} · HTTP ${err.upstreamStatus} — not rejected by the radio): ${err.message}`
+          )
+        );
+      } else {
+        setError(
+          formatErrorWithLabel(
+            lang,
+            'Letöltési hiba',
+            'Download error',
+            err,
+            'URL download failed.'
+          )
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -254,8 +265,8 @@ export function StationLogoModal({
               </div>
               <span className="muted small">
                 {tr(
-                  'Támogatott formátumok: PNG, JPEG, WebP (böngészőben konvertálva), GIF, ICO.',
-                  'Supported formats: PNG, JPEG, WebP (converted in browser), GIF, ICO.'
+                  'Támogatott formátumok: PNG, JPEG, WebP, GIF, ICO.',
+                  'Supported formats: PNG, JPEG, WebP, GIF, ICO.'
                 )}
               </span>
             </div>

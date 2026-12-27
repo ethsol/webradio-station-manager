@@ -10,11 +10,128 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const maxHTMLBytes = 512 * 1024 // 512 KiB
+
+var tuneInStationIDRe = regexp.MustCompile(`(?i)(?:^|/)s(\d+)(?:d|q|g|t)?(?:[./]|$)`)
+
+// DownloadError describes a remote HTTP/content failure while fetching an image or page.
+// It wraps ErrDownloadFailed or ErrUnsupportedFormat for errors.Is compatibility.
+type DownloadError struct {
+	Sentinel   error
+	URL        string
+	FinalURL   string
+	FinalHost  string
+	StatusCode int
+	Reason     string
+}
+
+func (e *DownloadError) Error() string {
+	base := ErrDownloadFailed
+	if e.Sentinel != nil {
+		base = e.Sentinel
+	}
+	host := e.FinalHost
+	if host == "" {
+		if u, err := url.Parse(e.FinalURL); err == nil && u.Host != "" {
+			host = u.Host
+		} else if u, err := url.Parse(e.URL); err == nil && u.Host != "" {
+			host = u.Host
+		}
+	}
+	if e.StatusCode > 0 {
+		if host != "" {
+			return fmt.Sprintf("%s: HTTP %d response (%s)", base.Error(), e.StatusCode, host)
+		}
+		return fmt.Sprintf("%s: HTTP %d response", base.Error(), e.StatusCode)
+	}
+	if e.Reason != "" {
+		if host != "" {
+			return fmt.Sprintf("%s: %s (%s)", base.Error(), e.Reason, host)
+		}
+		return fmt.Sprintf("%s: %s", base.Error(), e.Reason)
+	}
+	return base.Error()
+}
+
+func (e *DownloadError) Unwrap() error {
+	if e.Sentinel != nil {
+		return e.Sentinel
+	}
+	return ErrDownloadFailed
+}
+
+// FetchImageResult holds the downloaded image bytes along with the resolved URL and host.
+type FetchImageResult struct {
+	Data      []byte
+	Format    string
+	FinalURL  string
+	FinalHost string
+}
+
+// NormalizeTuneInImageURL converts https://*.tunein.com artwork URLs to plain http://
+// matching FusionBeat Station Manager's TuneIn CDN handling.
+func NormalizeTuneInImageURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return s
+	}
+	if strings.HasSuffix(strings.ToLower(u.Hostname()), "tunein.com") && strings.EqualFold(u.Scheme, "https") {
+		u.Scheme = "http"
+		return u.String()
+	}
+	return s
+}
+
+func extractTuneInStationID(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	if !strings.HasSuffix(strings.ToLower(u.Hostname()), "tunein.com") {
+		return ""
+	}
+	m := tuneInStationIDRe.FindStringSubmatch(u.Path)
+	if len(m) < 2 {
+		return ""
+	}
+	return m[1]
+}
+
+// TuneInDownloadCandidates returns the normalized URL followed by TuneIn alternate CDN URLs
+// for the same station ID (s<digits>), deduplicated case-insensitively.
+func TuneInDownloadCandidates(raw string) []string {
+	first := NormalizeTuneInImageURL(raw)
+	if first == "" {
+		return nil
+	}
+	candidates := []string{first}
+	if sid := extractTuneInStationID(first); sid != "" {
+		candidates = append(candidates,
+			fmt.Sprintf("http://cdn-radiotime-logos.tunein.com/s%sd.png", sid),
+			fmt.Sprintf("http://cdn-profiles.tunein.com/s%s/images/logod.png", sid),
+			fmt.Sprintf("http://cdn-profiles.tunein.com/s%s/images/logod.jpg", sid),
+		)
+	}
+	seen := make(map[string]bool, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		key := strings.ToLower(c)
+		if c != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
 
 // Downloader safely fetches images and HTML pages with strict timeout, redirect,
 // payload size, Content-Type, and magic-bytes checks.
@@ -69,10 +186,14 @@ func NewDownloader(cfg Config) *Downloader {
 }
 
 // ValidateHTTPURL ensures raw is an http or https URL without embedded credentials.
+// Literal spaces in path/query are percent-encoded to tolerate slightly malformed catalog URLs.
 func ValidateHTTPURL(raw string) (*url.URL, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil, fmt.Errorf("%w: empty URL", ErrInvalidURL)
+	}
+	if strings.Contains(s, " ") {
+		s = strings.ReplaceAll(s, " ", "%20")
 	}
 	u, err := url.Parse(s)
 	if err != nil {
@@ -91,50 +212,128 @@ func ValidateHTTPURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// FetchImage downloads an image from rawURL while verifying Content-Type and magic bytes.
-// It sends the target URL's origin as the Referer header to satisfy basic hotlink protection.
+// FetchImage downloads an image from rawURL (trying TuneIn alternate CDN URLs when applicable)
+// while verifying Content-Type and magic bytes.
 func (d *Downloader) FetchImage(ctx context.Context, rawURL string) ([]byte, string, error) {
-	return d.FetchImageWithReferer(ctx, rawURL, "")
+	res, err := d.FetchImageDetailed(ctx, rawURL, "")
+	if err != nil {
+		return nil, "", err
+	}
+	return res.Data, res.Format, nil
 }
 
 // FetchImageWithReferer downloads an image from rawURL, sending referer (or the target URL origin
 // if referer is empty) as the HTTP Referer header.
 func (d *Downloader) FetchImageWithReferer(ctx context.Context, rawURL, referer string) ([]byte, string, error) {
-	u, err := ValidateHTTPURL(rawURL)
+	res, err := d.fetchImageOnce(ctx, rawURL, referer, true)
 	if err != nil {
 		return nil, "", err
+	}
+	return res.Data, res.Format, nil
+}
+
+// FetchImageDetailed downloads an image from rawURL, trying TuneIn CDN fallbacks when the URL
+// identifies a TuneIn station, and retrying once without a Referer header on HTTP 403.
+func (d *Downloader) FetchImageDetailed(ctx context.Context, rawURL, referer string) (FetchImageResult, error) {
+	candidates := TuneInDownloadCandidates(rawURL)
+	if len(candidates) == 0 {
+		return FetchImageResult{}, fmt.Errorf("%w: empty URL", ErrInvalidURL)
+	}
+
+	var lastErr error
+	for _, cand := range candidates {
+		isTuneIn := extractTuneInStationID(cand) != ""
+		res, err := d.fetchImageOnce(ctx, cand, referer, !isTuneIn)
+		if err == nil {
+			return res, nil
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return FetchImageResult{}, ctx.Err()
+		}
+		// Some hotlink/WAF rules block synthetic Referer headers on direct image fetches;
+		// retry once without Referer before giving up on this URL.
+		var dlErr *DownloadError
+		if !isTuneIn && errors.As(err, &dlErr) && dlErr.StatusCode == http.StatusForbidden {
+			if resNoRef, errNoRef := d.fetchImageOnce(ctx, cand, "", false); errNoRef == nil {
+				return resNoRef, nil
+			} else if errors.Is(ctx.Err(), context.Canceled) {
+				return FetchImageResult{}, ctx.Err()
+			} else {
+				err = errNoRef
+			}
+		}
+		lastErr = err
+	}
+	return FetchImageResult{}, lastErr
+}
+
+func (d *Downloader) fetchImageOnce(ctx context.Context, rawURL, referer string, sendReferer bool) (FetchImageResult, error) {
+	u, err := ValidateHTTPURL(rawURL)
+	if err != nil {
+		return FetchImageResult{}, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: invalid request: %v", ErrDownloadFailed, err)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:  ErrDownloadFailed,
+			URL:       u.String(),
+			FinalHost: u.Host,
+			Reason:    fmt.Sprintf("invalid request: %v", err),
+		}
 	}
 	req.Header.Set("User-Agent", d.userAgent)
-	req.Header.Set("Accept", "image/png,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,image/*;q=0.8")
-	if ref := strings.TrimSpace(referer); ref != "" {
-		if refURL, refErr := ValidateHTTPURL(ref); refErr == nil {
-			req.Header.Set("Referer", refURL.String())
+	req.Header.Set("Accept", "image/png,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,image/webp,image/*;q=0.8")
+	if sendReferer {
+		if ref := strings.TrimSpace(referer); ref != "" {
+			if refURL, refErr := ValidateHTTPURL(ref); refErr == nil {
+				req.Header.Set("Referer", refURL.String())
+			} else {
+				req.Header.Set("Referer", u.Scheme+"://"+u.Host+"/")
+			}
 		} else {
 			req.Header.Set("Referer", u.Scheme+"://"+u.Host+"/")
 		}
-	} else {
-		req.Header.Set("Referer", u.Scheme+"://"+u.Host+"/")
 	}
 
 	resp, err := d.client.Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return nil, "", ctx.Err()
+			return FetchImageResult{}, ctx.Err()
 		}
-		return nil, "", fmt.Errorf("%w: %v", ErrDownloadFailed, err)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:  ErrDownloadFailed,
+			URL:       u.String(),
+			FinalHost: u.Host,
+			Reason:    err.Error(),
+		}
 	}
 	defer resp.Body.Close()
 
+	finalURL := u.String()
+	finalHost := u.Host
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+		finalHost = resp.Request.URL.Host
+	}
+
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("%w: HTTP %d response (%s)", ErrDownloadFailed, resp.StatusCode, u.Host)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:   ErrDownloadFailed,
+			URL:        u.String(),
+			FinalURL:   finalURL,
+			FinalHost:  finalHost,
+			StatusCode: resp.StatusCode,
+		}
 	}
 	if resp.ContentLength > d.maxBytes {
-		return nil, "", fmt.Errorf("%w: remote file size (%d bytes) exceeds limit (%d bytes)", ErrImageTooLarge, resp.ContentLength, d.maxBytes)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:  ErrImageTooLarge,
+			URL:       u.String(),
+			FinalURL:  finalURL,
+			FinalHost: finalHost,
+			Reason:    fmt.Sprintf("remote file size (%d bytes) exceeds limit (%d bytes)", resp.ContentLength, d.maxBytes),
+		}
 	}
 
 	rawCT := resp.Header.Get("Content-Type")
@@ -146,28 +345,64 @@ func (d *Downloader) FetchImageWithReferer(ctx context.Context, rawURL, referer 
 	}
 	// Reject clearly non-image MIME types early before reading the full body.
 	if mediaType != "" && !isAllowedImageContentType(mediaType) {
-		return nil, "", fmt.Errorf("%w: non-image Content-Type: %q", ErrUnsupportedFormat, mediaType)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:   ErrUnsupportedFormat,
+			URL:        u.String(),
+			FinalURL:   finalURL,
+			FinalHost:  finalHost,
+			StatusCode: resp.StatusCode,
+			Reason:     fmt.Sprintf("non-image Content-Type: %q", mediaType),
+		}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, d.maxBytes+1))
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return nil, "", ctx.Err()
+			return FetchImageResult{}, ctx.Err()
 		}
-		return nil, "", fmt.Errorf("%w: read error: %v", ErrDownloadFailed, err)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:  ErrDownloadFailed,
+			URL:       u.String(),
+			FinalURL:  finalURL,
+			FinalHost: finalHost,
+			Reason:    fmt.Sprintf("read error: %v", err),
+		}
 	}
 	if int64(len(data)) > d.maxBytes {
-		return nil, "", fmt.Errorf("%w: downloaded image exceeds the %d-byte limit", ErrImageTooLarge, d.maxBytes)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:  ErrImageTooLarge,
+			URL:       u.String(),
+			FinalURL:  finalURL,
+			FinalHost: finalHost,
+			Reason:    fmt.Sprintf("downloaded image exceeds the %d-byte limit", d.maxBytes),
+		}
 	}
 	if len(data) == 0 {
-		return nil, "", fmt.Errorf("%w: empty response received", ErrDownloadFailed)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:  ErrDownloadFailed,
+			URL:       u.String(),
+			FinalURL:  finalURL,
+			FinalHost: finalHost,
+			Reason:    "empty response received",
+		}
 	}
 
 	format := DetectImageFormat(data)
 	if format == "" {
-		return nil, "", fmt.Errorf("%w: response body is not a valid image (magic bytes check failed)", ErrUnsupportedFormat)
+		return FetchImageResult{}, &DownloadError{
+			Sentinel:  ErrUnsupportedFormat,
+			URL:       u.String(),
+			FinalURL:  finalURL,
+			FinalHost: finalHost,
+			Reason:    "response body is not a valid image (magic bytes check failed)",
+		}
 	}
-	return data, format, nil
+	return FetchImageResult{
+		Data:      data,
+		Format:    format,
+		FinalURL:  finalURL,
+		FinalHost: finalHost,
+	}, nil
 }
 
 // FetchHTML fetches a small HTML document for icon meta-tag discovery.
