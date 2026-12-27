@@ -83,9 +83,10 @@ func main() {
 	myOnlineRadioClient := meta.NewMyOnlineRadioClient(meta.DefaultConfig())
 
 	logoManager := logo.NewManager(mockClient, logo.Config{
-		MyOnlineRadio:  myOnlineRadioClient,
-		ImageSearchURL: logo.DefaultImageSearchURL,
-		OptionsPath:    filepath.Join(dataParent, "logo-options.json"),
+		MyOnlineRadio:   myOnlineRadioClient,
+		TuneInSearchURL: logo.DefaultTuneInSearchURL,
+		ImageSearchURL:  logo.DefaultImageSearchURL,
+		OptionsPath:     filepath.Join(dataParent, "logo-options.json"),
 	})
 
 	handler, err := api.NewServer(api.Config{

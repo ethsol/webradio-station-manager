@@ -43,13 +43,19 @@ func (e *DownloadError) Error() string {
 			host = u.Host
 		}
 	}
-	if e.StatusCode > 0 {
+	if e.StatusCode > 0 && e.Reason == "" {
 		if host != "" {
 			return fmt.Sprintf("%s: HTTP %d response (%s)", base.Error(), e.StatusCode, host)
 		}
 		return fmt.Sprintf("%s: HTTP %d response", base.Error(), e.StatusCode)
 	}
 	if e.Reason != "" {
+		if e.StatusCode > 0 && e.StatusCode != http.StatusOK {
+			if host != "" {
+				return fmt.Sprintf("%s: HTTP %d (%s, %s)", base.Error(), e.StatusCode, e.Reason, host)
+			}
+			return fmt.Sprintf("%s: HTTP %d (%s)", base.Error(), e.StatusCode, e.Reason)
+		}
 		if host != "" {
 			return fmt.Sprintf("%s: %s (%s)", base.Error(), e.Reason, host)
 		}

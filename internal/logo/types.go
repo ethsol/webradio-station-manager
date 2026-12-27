@@ -243,9 +243,6 @@ func (c Config) withDefaults() Config {
 	if c.RadioBrowserURL == "" {
 		c.RadioBrowserURL = DefaultRadioBrowserURL
 	}
-	if c.TuneInSearchURL == "" {
-		c.TuneInSearchURL = DefaultTuneInSearchURL
-	}
 	if c.ImageSearchTimeout <= 0 {
 		if c.DownloadTimeout > 0 && c.DownloadTimeout < DefaultImageSearchTimeout {
 			c.ImageSearchTimeout = c.DownloadTimeout

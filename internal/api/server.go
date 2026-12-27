@@ -83,8 +83,9 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if cfg.Logo == nil {
 		cfg.Logo = logo.NewManager(cfg.Radio, logo.Config{
-			MyOnlineRadio:  cfg.MyOnlineRadio,
-			ImageSearchURL: logo.DefaultImageSearchURL,
+			MyOnlineRadio:   cfg.MyOnlineRadio,
+			TuneInSearchURL: logo.DefaultTuneInSearchURL,
+			ImageSearchURL:  logo.DefaultImageSearchURL,
 		})
 	}
 
